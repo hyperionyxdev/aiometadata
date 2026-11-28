@@ -2,14 +2,19 @@ name: Follow upstream releases
 
 # Keeps the server branch (the code the owner's server runs: upstream's own Live TV, read straight
 # from Dispatcharr where the server is set up for it, with recording) on the newest AIOMetadata
-# release. Once a day it merges a release that isn't in the branch yet and builds its image under
-# the server tag, which the server then pulls. A release that doesn't merge cleanly builds nothing:
-# it opens an issue to merge it by hand, and the server keeps the last image.
+# release. Three times each night it merges a release that isn't in the branch yet and builds its
+# image under the server tag, which the server then pulls. A release that doesn't merge cleanly
+# builds nothing: it opens an issue to merge it by hand, and the server keeps the last image.
 #
 # GitHub runs a schedule only from the repository's default branch, so server is the default.
+# It can start a scheduled run hours late, so there are three chances overnight, at 05:17, 07:17
+# and 09:17 UTC, all well before the server pulls its image. A run with nothing new ends in
+# seconds and builds nothing.
 on:
   schedule:
-    - cron: '17 11 * * *'
+    - cron: '17 5 * * *'
+    - cron: '17 7 * * *'
+    - cron: '17 9 * * *'
   workflow_dispatch:
 
 permissions:
