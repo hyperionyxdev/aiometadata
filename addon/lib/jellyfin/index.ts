@@ -2441,9 +2441,11 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
       res.json({ MediaSources: [], PlaySessionId: randomUUID(), ErrorCode: 'NoCompatibleStream' });
       return;
     }
-    // Dispatcharr, with switching on: a stream chosen to play switches its channel to it.
+    // Dispatcharr, with switching on: a stream chosen to play switches its channel to it, whether
+    // the channel was opened or a programme on it now (a catch-up recording is no channel's stream).
     const direct = allowed.base === DIRECT_BASE ? dispatcharrOf(await loadConfig(req)) : null;
-    if (direct && requested && sources !== withIds && descriptor.k === 'channel') {
+    const playsChannel = descriptor.k === 'channel' || (descriptor.k === 'program' && played.runtimeTicks === null);
+    if (direct && requested && sources !== withIds && playsChannel) {
       await direct.chosen(descriptor.i, sources[0]?.aiostreams?.bingeGroup);
     }
     res.json({ MediaSources: sources, PlaySessionId: randomUUID() });
