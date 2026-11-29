@@ -293,3 +293,15 @@ test("the source mark follows Dispatcharr's settings, and a stream addon's is as
   const base = 'https://addon.example/abc';
   assert.equal(sourceMark({ base, catalogs: [catalog], manifest: { version: '1.2.3' } }), sourceMark({ base, catalogs: [catalog] }));
 });
+
+test("a favourite Dispatcharr doesn't list is gone, not a nameless channel", async () => {
+  const { addon, gate } = setUp();
+  const live = (await liveTvReady(gate, { direct: true }))!;
+  assert.equal((await addon.fetchJson(DIRECT_BASE, '/meta/tv/dispatcharr%3A7.json')).meta.name, 'News One');
+  assert.deepEqual(await addon.fetchJson(DIRECT_BASE, '/meta/tv/dispatcharr%3A999.json'), { meta: null });
+  assert.deepEqual(await addon.fetchJson(DIRECT_BASE, '/meta/tv/abc.xtream%3A5.json'), { meta: null });
+  const { placementsFor, GONE } = await import('../livetv/lineup');
+  const found = await placementsFor(gate.addon, live.base, live.reach, [{ type: 'tv', id: 'dispatcharr:8' }, { type: 'tv', id: 'abc.xtream:5' }]);
+  assert.equal((found[0] as any)?.meta?.name, 'Match TV');
+  assert.equal(found[1], GONE);
+});

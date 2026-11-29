@@ -7,7 +7,7 @@ import { forgetGuide } from '../livetv/guide';
 import { forgetBase } from '../livetv/lineup';
 import type { GuideProgramme } from './guide';
 import type { DispatcharrLive } from './index';
-import { CHANNEL_TYPE, type Lineup } from './lineup';
+import { CHANNEL_TYPE, channelMeta, type Lineup } from './lineup';
 import { settingsFingerprint } from './settings';
 
 const logger = consola.withTag('JellyfinDispatcharr');
@@ -100,6 +100,14 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
   };
 
   const answer = async (direct: DispatcharrLive, path: string): Promise<any | null> => {
+    // A channel's details, asked of one Live TV can't place (a favourite, say): its meta while
+    // Dispatcharr lists it, else none, which tells Live TV it's gone rather than unknown.
+    const details = /^\/meta\/([^/]+)\/([^/]+)\.json$/.exec(path);
+    if (details) {
+      const lineup = await direct.lineup();
+      const channel = decodeURIComponent(details[1]) === CHANNEL_TYPE ? lineup.byMetaId.get(decodeURIComponent(details[2])) : undefined;
+      return { meta: channel ? channelMeta(direct.settings, channel) : null };
+    }
     const query = catalogQuery(path);
     if (!query || query.type !== CHANNEL_TYPE || query.id !== CATALOG_ID) return null;
     const { date, ...rest } = query.extra;
