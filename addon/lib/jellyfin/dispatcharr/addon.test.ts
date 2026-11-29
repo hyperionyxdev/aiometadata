@@ -229,6 +229,60 @@ test('a person with a content rating gets just the Dispatcharr groups picked for
   assert.deepEqual(channels.channels.map((c) => c.meta.name), ['News One']);
 });
 
+test('every group but those left out: a new group comes in by itself, and the ones left out stay out', async () => {
+  const gate = pickGate();
+  const except = (groups: string[]) => ({ addon: DIRECT_BASE, groups, except: true });
+  // With a rating: every group but News, held to them.
+  const kid = await liveTvReady(gate, { rated: true, jellyfinLiveTv: except(['News']) });
+  assert.deepEqual(groupsOf(kid), ['Sport', '24/7 Films']);
+  assert.deepEqual(kid!.reach.flatMap((c) => c.groups), ['Sport', '24/7 Films']);
+  assert.equal(kid!.held, true);
+  // None left out: every group, still held to them (a source's groups as it lists them).
+  const all = await liveTvReady(gate, { rated: true, jellyfinLiveTv: except([]) });
+  assert.deepEqual(groupsOf(all), ['Sport', 'News', '24/7 Films']);
+  assert.equal(all!.held, true);
+  // Only a group no longer offered left out: the same, and held.
+  assert.equal((await liveTvReady(gate, { rated: true, jellyfinLiveTv: except(['Gone']) }))!.held, true);
+  // Every group left out: none, so no Live TV with the rating.
+  assert.equal(await liveTvReady(gate, { rated: true, jellyfinLiveTv: except(['News', 'Sport', '24/7 Films']) }), null);
+
+  // A group the source adds later (as a sports tool makes one a day) is in at once; one left out isn't.
+  const manifestWith = (groups: string[]) => ({
+    id: 'x', version: '1', name: 'x', resources: [], types: ['tv'],
+    catalogs: [{ type: 'tv', id: 'live', name: 'Live', extra: [{ name: 'genre', options: groups }] }],
+  });
+  let shown = manifestWith(['News', 'Sport']);
+  const addon: any = { ...gate.addon, peek: () => shown, manifest: async () => shown, recall: async () => undefined };
+  const fresh: GateDeps = { ...gate, addon };
+  assert.deepEqual(groupsOf(await liveTvReady(fresh, { rated: true, jellyfinLiveTv: except(['News']) })), ['Sport']);
+  shown = manifestWith(['News', 'Sport', 'NFL Sunday']);
+  assert.deepEqual(groupsOf(await liveTvReady(fresh, { rated: true, jellyfinLiveTv: except(['News']) })), ['Sport', 'NFL Sunday']);
+  // Groups picked as before (not "every but") don't take in a new one.
+  assert.deepEqual(groupsOf(await liveTvReady(fresh, { rated: true, jellyfinLiveTv: pickOf(DIRECT_BASE, ['Sport']) })), ['Sport']);
+  // A group left out renamed: the new name comes in, and the rest stay held, never every channel.
+  shown = manifestWith(['News 24', 'Sport']);
+  const renamed = await liveTvReady(fresh, { rated: true, jellyfinLiveTv: except(['News']) });
+  assert.deepEqual(groupsOf(renamed), ['News 24', 'Sport']);
+  assert.equal(renamed!.held, true);
+  // The source listing no groups just now (its channels not read yet): no Live TV, never every channel.
+  shown = manifestWith([]);
+  assert.equal(await liveTvReady(fresh, { rated: true, jellyfinLiveTv: except(['News']) }), null);
+  assert.equal(await liveTvReady(fresh, { rated: true, jellyfinLiveTv: except([]) }), null);
+});
+
+test('a pick of every group but none is kept as a pick; an empty ordinary one is none', async () => {
+  const { liveTvPickOf } = await import('../livetv/pick');
+  assert.deepEqual(liveTvPickOf({ addon: DIRECT_BASE, groups: [], except: true }), { addon: DIRECT_BASE, groups: [], except: true });
+  assert.equal(liveTvPickOf({ addon: DIRECT_BASE, groups: [] }), undefined);
+  assert.deepEqual(liveTvPickOf({ addon: DIRECT_BASE, groups: ['News'], except: 'yes' }), { addon: DIRECT_BASE, groups: ['News'] });
+  // Groups left out are never cut short (one dropped would come in): past 1,000, all are kept,
+  // and far too many is no pick at all.
+  const many = Array.from({ length: 1500 }, (_, i) => `G${i}`);
+  assert.equal(liveTvPickOf({ addon: DIRECT_BASE, groups: many, except: true })!.groups.length, 1500);
+  assert.equal(liveTvPickOf({ addon: DIRECT_BASE, groups: many })!.groups.length, 1000);
+  assert.equal(liveTvPickOf({ addon: DIRECT_BASE, groups: Array.from({ length: 20001 }, (_, i) => `G${i}`), except: true }), undefined);
+});
+
 test("groups picked from a stream addon don't hold a person on Dispatcharr", async () => {
   const gate = pickGate();
   // With a rating: none counts, so no Live TV, as with none picked.

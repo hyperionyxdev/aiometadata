@@ -45,9 +45,12 @@ export type SkipSource = 'auto' | 'off' | SkipProvider | SkipProvider[];
 /** The Live TV groups picked for a user, from one playback addon. */
 export interface LiveTvPick {
   addon: string;
+  /** The groups picked; with `except`, the groups left out. */
   groups: string[];
   /** Whether nothing else can be reached, and whether the user had a rating when that was chosen. */
   only?: { on: boolean; rated: boolean };
+  /** Every group but `groups`: one the source adds later comes in by itself. */
+  except?: true;
 }
 
 /** A user on the Jellyfin sign-in screen, made of the profile tags it picks. */

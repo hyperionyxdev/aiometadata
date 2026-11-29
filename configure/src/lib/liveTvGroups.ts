@@ -92,6 +92,43 @@ export function withGroups(pick: LiveTvPick | undefined, addon: string, groups: 
   return kept.length ? { ...pick, addon: addon.trim(), groups: kept } : undefined;
 }
 
+/** New groups come in by themselves: the pick names the groups left out, not those picked. */
+export function joinsNew(pick: LiveTvPick | undefined): boolean {
+  return pick?.except === true;
+}
+
+/** The groups ticked, of those offered: with new groups joining, every one not left out. */
+export function tickedGroups(pick: LiveTvPick | undefined, offered: string[]): string[] {
+  if (!pick) return [];
+  if (!joinsNew(pick)) return pick.groups;
+  const out = new Set(pick.groups);
+  return offered.filter((group) => !out.has(group));
+}
+
+/**
+ * The pick with these groups ticked. With new groups joining, it keeps those left out: the ones
+ * offered and not ticked, and any left out before that isn't offered now (it stays out if it's back).
+ */
+export function withTicked(pick: LiveTvPick | undefined, addon: string, ticked: string[], offered: string[]): LiveTvPick | undefined {
+  if (!joinsNew(pick)) return withGroups(pick, addon, ticked);
+  const keep = new Set(ticked);
+  // Never cut short: a group dropped from those left out would come in.
+  const out = [...new Set([...offered.filter((g) => !keep.has(g)), ...pick!.groups.filter((g) => !offered.includes(g))])];
+  return { ...pick!, addon: addon.trim(), groups: out, except: true };
+}
+
+/** New groups joining turned on or off, with the same groups ticked; turned on with none ticked, every one is. */
+export function withJoining(pick: LiveTvPick | undefined, addon: string, offered: string[], on: boolean): LiveTvPick | undefined {
+  const ticked = tickedGroups(pick, offered);
+  if (on) {
+    const base: LiveTvPick = { ...(pick ?? { addon: addon.trim(), groups: [] }), groups: [], except: true };
+    return withTicked(base, addon, ticked.length ? ticked : offered, offered);
+  }
+  if (!pick) return undefined;
+  const { except: _, ...rest } = pick;
+  return withGroups(rest, addon, ticked);
+}
+
 /** A choice made with or without a rating counts only while that still holds. */
 export function onlyPicked(pick: LiveTvPick | undefined, rated: boolean): boolean {
   return pick?.only?.rated === rated ? pick.only.on : rated;

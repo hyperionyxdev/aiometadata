@@ -142,7 +142,9 @@ an addon's), gives what is already held, or empty lists, rather than an error.
   Live TV's copies, and the Live TV view's source mark changes with the settings.
 - **A person's Live TV groups** (Configuration › People › a person › Live TV groups) list
   Dispatcharr's groups where that person's Live TV comes from Dispatcharr; the server reads them for
-  the page. Groups picked from the stream addon don't count on Dispatcharr: picked to show, the
+  the page. **New groups join automatically** suits groups Dispatcharr gains by the day (a sports
+  tool's event groups): the groups left unticked stay out, and every other one, a new one too, is in.
+  Groups picked from the stream addon don't count on Dispatcharr: picked to show, the
   person gets every Dispatcharr group; picked as their only ones, no Live TV until Dispatcharr's are
   picked. As upstream, a person with a content rating gets no Live TV until groups are picked for
   them.

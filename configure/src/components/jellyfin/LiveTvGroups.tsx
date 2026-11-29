@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import type { LiveTvPick } from '@/contexts/config';
 import { checkStreamManifest } from '@/lib/jellyfinClient';
-import { manifestUrlOf, MAX_PICKED, onlyPicked, sameAddon, withGroups, withOnly } from '@/lib/liveTvGroups';
+import { joinsNew, manifestUrlOf, MAX_PICKED, onlyPicked, sameAddon, tickedGroups, withJoining, withOnly, withTicked } from '@/lib/liveTvGroups';
 import { cn } from '@/lib/utils';
 
 /**
@@ -72,7 +72,11 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
   const check = manifest.data;
   const groups = useMemo(() => (server ? server.groups ?? [] : check?.ok ? check.groups : []), [server, check]);
   const stale = Boolean(value && !sameAddon(value.addon, url));
-  const picked = useMemo(() => new Set(stale ? [] : value?.groups ?? []), [stale, value]);
+  // With new groups joining, the pick names those left out: every other group offered is ticked.
+  const joins = !stale && joinsNew(value);
+  const picked = useMemo(() => new Set(stale ? [] : tickedGroups(value, groups)), [stale, value, groups]);
+  // Those left out that are offered now; one not offered stays left out, should it come back.
+  const leftOut = joins ? value!.groups.filter((group) => groups.includes(group)).length : 0;
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const shown = groups.filter((group) => words.every((word) => group.toLowerCase().includes(word)));
   const gone = useMemo(() => [...picked].filter((group) => !groups.includes(group)), [picked, groups]);
@@ -87,7 +91,7 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
       <>
         {row('Live TV groups', `The Dispatcharr channel groups ${main ? 'you get' : `${name || 'this person'} gets`} in Live TV.`, null, (
           <p className="text-xs text-muted-foreground">
-            {value.groups.length} picked.{' '}
+            {joinsNew(value) ? (value.groups.length ? `Every group but ${value.groups.length}.` : 'Every group.') : `${value.groups.length} picked.`}{' '}
             {serverPending === 'failed'
               ? "Couldn't ask the server for Dispatcharr's groups. Reload the page to try again."
               : "Asking the server for Dispatcharr's groups; if this stays, reload the page."}
@@ -100,15 +104,17 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
   // rating, for whom none picked is no Live TV: said, so there's a way to tell why.
   if (!groups.length && !value && !(rated && (unreadable || none))) return null;
 
-  const set = (next: string[]) => onChange(withGroups(stale ? undefined : value, url, next));
+  const set = (next: string[]) => onChange(withTicked(stale ? undefined : value, url, next, groups));
   const toggle = (group: string) => set(picked.has(group) ? [...picked].filter((g) => g !== group) : [...picked, group]);
   const only = onlyPicked(stale ? undefined : value, rated);
   const who = main ? 'you' : name || 'this person';
 
   const kind = server ? 'Dispatcharr channel groups' : 'channel groups';
   // Picked for another addon as the only ones: the server gives no Live TV until they're picked again.
-  const heldElsewhere = stale && !rated && Boolean(value?.groups.length) && onlyPicked(value, false);
-  const description = picked.size
+  const heldElsewhere = stale && !rated && Boolean(value?.groups.length || value?.except) && onlyPicked(value, false);
+  const description = picked.size && joins
+    ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV: every one but those left unticked, and new ones as they come.`
+    : picked.size
     ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV.`
     : rated
       ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV. None picked means no Live TV, because of the content rating.`
@@ -124,8 +130,13 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
 
   const control = pickable ? (
     <div className="flex items-center gap-2">
-      <Button variant="outline" size="sm" aria-expanded={open} onClick={toggleOpen}>{open ? 'Done' : picked.size ? 'Change' : 'Pick groups'}</Button>
-      {picked.size && !open ? <span className="text-xs tabular-nums text-muted-foreground">{picked.size} picked{only ? ', only these' : ''}</span> : null}
+      <Button variant="outline" size="sm" aria-expanded={open} onClick={toggleOpen}>{open ? 'Done' : picked.size || joins ? 'Change' : 'Pick groups'}</Button>
+      {(picked.size || joins) && !open ? (
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {/* Nothing ticked reads as none picked, as the description then says what that gives. */}
+          {joins && picked.size ? (leftOut ? `All but ${leftOut}` : 'All groups') : `${picked.size} picked`}{only ? ', only these' : ''}
+        </span>
+      ) : null}
     </div>
   ) : null;
 
@@ -142,7 +153,7 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
                   : server
                     ? "The server couldn't read Dispatcharr's groups just now. Reload the page to try again."
                     : "Couldn't read the groups from your browser: this page reads them from the stream addon, and can't reach an address only your server can."}
-                {' '}{value?.groups.length ?? 0} picked.
+                {' '}{joinsNew(value) ? (value?.groups.length ? `Every group but ${value.groups.length}.` : 'Every group.') : `${value?.groups.length ?? 0} picked.`}
               </span>
               {/* Dispatcharr's groups unread just now: not offered, as clearing would end a rated person's Live TV, or lift anyone else's limit. */}
               {value && !(server && unreadable) ? <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => onChange(undefined)}>Clear</Button> : null}
@@ -159,14 +170,14 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
                   className="h-8 min-w-40 flex-1"
                 />
                 <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">{picked.size} of {groups.length}</span>
-                <Button variant="outline" size="sm" className="h-8 px-2 text-xs" disabled={!words.length || !shown.length} onClick={() => set([...picked, ...shown])}>Pick shown</Button>
+                <Button variant="outline" size="sm" className="h-8 px-2 text-xs" disabled={!shown.length} onClick={() => set([...picked, ...shown])}>{words.length ? 'Pick shown' : 'Pick all'}</Button>
                 <Button variant="outline" size="sm" className="h-8 px-2 text-xs" disabled={!picked.size} onClick={() => set([])}>Clear</Button>
               </div>
               <ul className="max-h-64 divide-y overflow-y-auto rounded-md border" aria-label="Channel groups">
                 {shown.map((group) => (
                   <li key={group}>
                     <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-accent/30">
-                      <input type="checkbox" className="h-4 w-4 shrink-0 accent-primary" checked={picked.has(group)} disabled={!picked.has(group) && picked.size >= MAX_PICKED} onChange={() => toggle(group)} />
+                      <input type="checkbox" className="h-4 w-4 shrink-0 accent-primary" checked={picked.has(group)} disabled={!joins && !picked.has(group) && picked.size >= MAX_PICKED} onChange={() => toggle(group)} />
                       <span className={cn('min-w-0 truncate', picked.has(group) ? 'text-foreground' : 'text-muted-foreground')}>{group}</span>
                     </label>
                   </li>
@@ -185,7 +196,20 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
               ) : null}
             </>
           ) : null}
-          {picked.size && (open || !pickable) ? (
+          {open && pickable ? (
+            <label htmlFor={`${id}-joins`} className="flex items-start justify-between gap-4 pt-1">
+              <span className="min-w-0 space-y-0.5">
+                <span className="block text-sm font-medium">New groups join automatically</span>
+                <span className="block text-xs text-muted-foreground">
+                  {joins
+                    ? 'A group the source adds later is in by itself; the ones unticked stay out.'
+                    : 'Off, only the groups ticked here: one added later needs ticking.'}
+                </span>
+              </span>
+              <Switch id={`${id}-joins`} checked={joins} onCheckedChange={(on) => onChange(withJoining(stale ? undefined : value, url, groups, on))} />
+            </label>
+          ) : null}
+          {(picked.size || joins) && (open || !pickable) ? (
             <label htmlFor={`${id}-only`} className="flex items-start justify-between gap-4 pt-1">
               <span className="min-w-0 space-y-0.5">
                 <span className="block text-sm font-medium">Only these groups</span>

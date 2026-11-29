@@ -37,7 +37,8 @@ export function liveTvEnabled(): boolean {
 interface Access {
   base: string;
   rated: boolean;
-  picked?: { groups: Set<string>; only: boolean };
+  /** With `except`, `groups` are those left out: every other group is in, a new one too. */
+  picked?: { groups: Set<string>; only: boolean; except: boolean };
 }
 
 function accessOf(deps: Omit<GateDeps, 'addon'>, config: any): Access | null {
@@ -48,7 +49,7 @@ function accessOf(deps: Omit<GateDeps, 'addon'>, config: any): Access | null {
   const pick = config.jellyfinLiveTv;
   const pickedFrom = typeof pick?.addon !== 'string' ? null
     : deps.pickBase ? deps.pickBase(pick.addon) : deps.baseFor({ jellyfinStreamUrl: pick.addon });
-  const anyPicked = Array.isArray(pick?.groups) && pick.groups.length > 0;
+  const anyPicked = Array.isArray(pick?.groups) && (pick.groups.length > 0 || pick.except === true);
   const counts = anyPicked && pickedFrom === base;
   if (!counts) {
     // Groups picked as someone's only ones, from another source than theirs now: no Live TV until
@@ -58,7 +59,7 @@ function accessOf(deps: Omit<GateDeps, 'addon'>, config: any): Access | null {
   }
   // A choice made with or without a rating counts only while that still holds.
   const only = pick.only?.rated === rated ? pick.only.on === true : rated;
-  return { base, rated, picked: { groups: new Set<string>(pick.groups), only } };
+  return { base, rated, picked: { groups: new Set<string>(pick.groups), only, except: pick.except === true } };
 }
 
 function withCatalogs({ base, rated, picked }: Access, manifest: Manifest | null | undefined): LiveTv | null {
@@ -66,7 +67,12 @@ function withCatalogs({ base, rated, picked }: Access, manifest: Manifest | null
   const all = liveCatalogs(manifest);
   if (!all.length) return null;
   if (!picked) return { base, catalogs: all, reach: all, manifest };
-  const catalogs = pickedCatalogs(all, picked.groups);
+  // Every group but those left out, as the source lists them now: one added since comes in. It
+  // holds as groups picked do (a source listing no groups just now gives none, never every channel).
+  const wanted = picked.except
+    ? new Set(all.flatMap((c) => c.groups).filter((group) => !picked.groups.has(group)))
+    : picked.groups;
+  const catalogs = pickedCatalogs(all, wanted);
   if (!catalogs.length) return rated || picked.only ? null : { base, catalogs: all, reach: all, manifest };
   return { base, catalogs, reach: picked.only ? catalogs : all, manifest, held: picked.only };
 }
