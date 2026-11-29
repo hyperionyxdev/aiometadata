@@ -756,12 +756,13 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
     if (!found) throw new RecorderError('A series is set from one of its programmes in the guide', 400);
     if (!recorder.canRecord(found.channel)) throw new RecorderError("This channel can't be recorded here", 400);
     // Held to some groups, a profile's series records on its programme's channel alone: any other
-    // channel might be outside them.
+    // channel, one showing the same guide included, might be outside them.
     const held = (await checkOf(deps, req)) !== null;
     const rule = await recorder.addSeries({
       channel: found.channel,
       programme: found.programme,
       anyChannel: !held && flag(field(req, 'RecordAnyChannel')) === true,
+      ...(held ? { pinned: true } : {}),
       newOnly: flag(field(req, 'RecordNewOnly')) === true,
       owner: ownerOf(req),
     });

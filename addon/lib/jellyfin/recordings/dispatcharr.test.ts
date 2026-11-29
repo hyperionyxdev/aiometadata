@@ -369,6 +369,14 @@ test('a series is a series rule on the programme\'s guide, then evaluated, as Di
   assert.equal((await r.list()).length, 0, 'its recordings still to start go with it');
 });
 
+test("a pinned series, as a profile held to some groups sets, names its channel beside the guide", async () => {
+  const rule = await recorder().addSeries({ channel: news, programme: weather, anyChannel: false, newOnly: false, pinned: true });
+  const post = seen.find((s) => s.method === 'POST' && s.path === '/api/channels/series-rules/');
+  assert.deepEqual(post?.body, { tvg_id: 'news.example', mode: 'all', title: 'Weather', channel_id: 7, epg_source_id: 5 });
+  assert.equal(rule.anyChannel, false);
+  assert.equal(rule.channel?.id, 'dispatcharr:7');
+});
+
 test('a series on any channel is the title alone', async () => {
   const rule = await recorder().addSeries({ channel: news, programme: weather, anyChannel: true, newOnly: false });
   const post = seen.find((s) => s.method === 'POST' && s.path === '/api/channels/series-rules/');

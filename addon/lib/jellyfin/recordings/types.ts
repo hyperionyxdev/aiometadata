@@ -97,6 +97,11 @@ export interface SeriesAsk {
   programme: ProgrammeInfo;
   anyChannel: boolean;
   newOnly: boolean;
+  /**
+   * Recorded on its channel alone, even where other channels show the same guide: for a profile held
+   * to some groups, whose other channels might be outside them.
+   */
+  pinned?: boolean;
   /** The configuration asking (its UUID), kept with the rule and the recordings it sets. */
   owner?: string;
 }

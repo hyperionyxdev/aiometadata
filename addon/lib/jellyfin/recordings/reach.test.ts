@@ -26,6 +26,7 @@ class FakeRecorder implements Recorder {
   entries = new Map<number, RecordingEntry>();
   rules = new Map<number, SeriesEntry>();
   opened: number[] = [];
+  seriesAsks: SeriesAsk[] = [];
   private next = 1;
 
   canRecord(): boolean { return true; }
@@ -41,6 +42,7 @@ class FakeRecorder implements Recorder {
   async remove(id: number) { this.entries.delete(id); }
   async series() { return [...this.rules.values()]; }
   async addSeries(ask: SeriesAsk): Promise<SeriesEntry> {
+    this.seriesAsks.push(ask);
     const rule: SeriesEntry = { id: this.next++, title: ask.programme.title, channel: ask.channel, anyChannel: ask.anyChannel, newOnly: ask.newOnly };
     this.rules.set(rule.id, rule);
     return rule;
@@ -193,8 +195,10 @@ test("a held profile's series records on its own channel, and sees series of its
   assert.equal(mine.statusCode, 200);
   assert.equal(mine.body.RecordAnyChannel, false, 'any channel might be outside her groups');
   assert.equal(mine.body.ChannelName, 'Cartoons');
+  assert.equal(recorder.seriesAsks[0].pinned, true, "pinned, so another channel showing the same guide isn't recorded instead");
   const main = await router.call('POST', '/LiveTv/SeriesTimers', MAIN, { ProgramId: 'cartoon-programme', RecordAnyChannel: 'true' });
   assert.equal(main.body.RecordAnyChannel, true, 'the main profile reaches every channel');
+  assert.equal(recorder.seriesAsks[1].pinned, undefined);
   const news = await router.call('POST', '/LiveTv/SeriesTimers', MAIN, { ProgramId: 'news-programme' });
 
   const listed = await router.call('GET', '/LiveTv/SeriesTimers', KID);

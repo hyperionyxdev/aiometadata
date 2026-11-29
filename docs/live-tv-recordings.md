@@ -125,7 +125,9 @@ profile's are unless set otherwise) keeps to them here too, as its Live TV does:
   another channel, or a series set to record from any channel, answers 404 to it, as if it weren't
   there, to open, play, read the ads of or delete.
 - It records and sets series from its own guide only, and a series it sets records on its
-  programme's channel alone (`RecordAnyChannel` is taken as false).
+  programme's channel alone (`RecordAnyChannel` is taken as false), even where other channels show
+  the same guide: on Dispatcharr's DVR its rule names the channel, rather than leaving Dispatcharr
+  to pick the lowest-numbered one.
 
 A profile's viewing hours hold for recordings as for everything else it plays: outside them a
 recording's `PlaybackInfo` has no versions (`ErrorCode: NotAllowed`) and its file and playlist

@@ -393,9 +393,10 @@ export class DispatcharrRecorder implements Recorder {
     const channel = this.dispatcharrChannel(lineup, ask.channel);
     const guide = ask.anyChannel ? null : await this.live.guide.guideOf(channel, lineup).catch(() => null);
     // As Dispatcharr's own Record Series sends it: the programme's guide and title, then the rules
-    // for that guide evaluated, which sets the recordings. On any channel, the title alone.
+    // for that guide evaluated, which sets the recordings (on the lowest-numbered channel showing
+    // that guide). On any channel, the title alone. Pinned, or without a guide, the channel goes too.
     const body: any = { tvg_id: guide?.tvgId ?? '', mode: ask.newOnly ? 'new' : 'all', title: ask.programme.title };
-    if (!ask.anyChannel && !guide) body.channel_id = channel.id;
+    if (!ask.anyChannel && (!guide || ask.pinned)) body.channel_id = channel.id;
     if (guide?.sourceId !== null && guide?.sourceId !== undefined) body.epg_source_id = guide.sourceId;
     const answer = await this.change('/api/channels/series-rules/', 'POST', body);
     if (answer.status < 200 || answer.status >= 300) throw new RecorderError(`Dispatcharr turned the series down: ${reasonOf(answer.text)}`, 400);
