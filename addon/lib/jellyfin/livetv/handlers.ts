@@ -38,8 +38,12 @@ export interface HandlerDeps extends LiveTvDeps {
 const LIVE_KINDS = new Set(['livetv', 'channel', 'program']);
 const isLive = (descriptor: any): boolean => LIVE_KINDS.has(descriptor?.k);
 /** Which live source the channels come from, as a short fingerprint: never the addon's address itself, which can carry a login. */
-export const sourceMark = (live: Pick<LiveTv, 'base' | 'catalogs'>): string =>
-  createHash('sha256').update(JSON.stringify([live.base, live.catalogs.map((c) => `${c.type}/${c.id}`).sort()])).digest('hex').slice(0, 12);
+export const sourceMark = (live: Pick<LiveTv, 'base' | 'catalogs'> & { manifest?: { version?: unknown } }): string => {
+  // A source the server reads itself (Dispatcharr) has the one base however it's set up: its
+  // manifest's version stands for its settings, so the mark changes when they do.
+  const own = !/^https?:\/\//i.test(live.base) && typeof live.manifest?.version === 'string' ? [live.manifest.version] : [];
+  return createHash('sha256').update(JSON.stringify([live.base, live.catalogs.map((c) => `${c.type}/${c.id}`).sort(), ...own])).digest('hex').slice(0, 12);
+};
 
 const viewMarks = (live: LiveTv) => ({ guide: live.catalogs.some((c) => c.guide), groups: live.reach.some((c) => c.groups.length > 0), source: sourceMark(live) });
 

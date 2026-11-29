@@ -1,16 +1,35 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 // Copyright (C) 2026 cedya77 and AIOMetadata contributors, see NOTICE
+import { createHash } from 'crypto';
 import consola from 'consola';
 import type { AddonDeps, Manifest } from '../addonReader';
+import { forgetGuide } from '../livetv/guide';
+import { forgetBase } from '../livetv/lineup';
 import type { GuideProgramme } from './guide';
 import type { DispatcharrLive } from './index';
-import { CHANNEL_TYPE } from './lineup';
+import { CHANNEL_TYPE, type Lineup } from './lineup';
+import { settingsFingerprint } from './settings';
 
 const logger = consola.withTag('JellyfinDispatcharr');
 
 /** The stream base Live TV is read from where the server reads Dispatcharr itself. */
 export const DIRECT_BASE = 'dispatcharr://live';
 const CATALOG_ID = 'dispatcharr';
+// How often Dispatcharr's lineup is looked at while Live TV is in use: it's read again only once its
+// own copy is past JELLYFIN_DISPATCHARR_CACHE_SECONDS, so most looks cost nothing.
+const WATCH_MS = 60 * 1000;
+
+/**
+ * What Live TV would show differently from a lineup: its channels as clients see them, and the
+ * settings it was read with. Never a secret in the clear.
+ */
+function lineupMark(direct: DispatcharrLive, lineup: Lineup): string {
+  const channels = lineup.channels.map((c) => [c.metaId, c.number, c.name, c.group, c.catchupDays, c.logoId]);
+  return createHash('sha256').update(JSON.stringify([settingsFingerprint(direct.settings), lineup.groups, channels])).digest('hex');
+}
+
+/** Which Dispatcharr Live TV comes from, for the Live TV view's source mark: its settings, as a short hash. */
+export const settingsMark = (direct: DispatcharrLive): string => settingsFingerprint(direct.settings).slice(0, 12);
 
 export const isDirectBase = (base: string): boolean => base === DIRECT_BASE;
 
@@ -60,6 +79,8 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
     const catchupDays = Math.max(0, ...(lineup?.channels ?? []).map((c) => c.catchupDays));
     return {
       id: 'dispatcharr.live',
+      // Changes with the settings, so the Live TV view's source mark does (`livetv/handlers.ts`).
+      version: settingsMark(direct),
       name: direct.settings.name,
       catalogs: [
         {
@@ -89,13 +110,37 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
     return { metas: metas.map((meta) => ({ ...meta, videos: (guide.get(meta.id) ?? []).map(videoOf) })) };
   };
 
-  return {
+  // Live TV keeps its own copies over Dispatcharr's: the channel list for an hour, the guide for half
+  // an hour. A lineup read that differs from the one before (channels, groups, or the settings it was
+  // read with) lets go of them, so a change in Dispatcharr or the dashboard shows at once.
+  let seen: { lineup: Lineup; mark: string } | null = null;
+  const noticeChanges = (direct: DispatcharrLive): void => {
+    const lineup = direct.known();
+    if (!lineup || seen?.lineup === lineup) return;
+    const mark = lineupMark(direct, lineup);
+    const changed = seen !== null && seen.mark !== mark;
+    seen = { lineup, mark };
+    if (!changed) return;
+    forgetBase(wrapper, DIRECT_BASE);
+    forgetGuide(wrapper, DIRECT_BASE);
+    logger.info("Dispatcharr's channels or settings changed; Live TV reads them afresh");
+  };
+  // Looked at while Live TV answers from its copies and asks Dispatcharr nothing, once it has asked
+  // at all: a change, or settings changed in the dashboard, is then seen within minutes.
+  const watch = setInterval(() => {
+    const direct = seen ? live() : null;
+    if (direct) direct.lineup().then(() => noticeChanges(direct), () => undefined);
+  }, WATCH_MS);
+  watch.unref?.();
+
+  const wrapper: AddonDeps = {
     async manifest(base) {
       if (!isDirectBase(base)) return addon.manifest(base);
       const direct = live();
       if (!direct) return null;
       // Its groups come with the lineup; a lineup that can't be read yet still gives the catalog.
       await direct.lineup().catch(() => undefined);
+      noticeChanges(direct);
       return manifestOf(direct);
     },
     peek(base) {
@@ -113,7 +158,9 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
       const direct = live();
       if (!direct) return null;
       try {
-        return await answer(direct, path);
+        const body = await answer(direct, path);
+        noticeChanges(direct);
+        return body;
       } catch (error: any) {
         logger.warn(`Dispatcharr could not answer for Live TV: ${error?.message || error}`);
         return null;
@@ -124,4 +171,5 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
     },
     now: () => addon.now(),
   };
+  return wrapper;
 }

@@ -3,7 +3,7 @@
 import { LRUCache } from 'lru-cache';
 import { clockOptions, hash, inBatches, inTime, shareInFlight, type AddonDeps } from '../addonReader';
 import { AIOSTREAMS_PAGE, catalogKey, idChunks, isAioStreams, narrowedTo, pagePath, readPage, utcDay, wholeCatalogs, type LiveCatalog } from './catalogs';
-import { admitted, channelMetaOf, GONE, listPlacements, placementFor, placementsFor, rememberFound, scheduleOf, sizeOf, type ChannelMeta, type ListedChannel, type Placement } from './lineup';
+import { admitted, channelMetaOf, GONE, ofBase, listPlacements, placementFor, placementsFor, rememberFound, scheduleOf, sizeOf, type ChannelMeta, type ListedChannel, type Placement } from './lineup';
 import { bytesOf } from './bounds';
 import { guideBytes, guideTtlMs } from './limits';
 import { listSize, pageSize, programmesOf, type Programme } from './programmes';
@@ -101,6 +101,14 @@ function purge(state: State): void {
 
 export function purgeGuide(addon: GuideAddon): void {
   purge(stateFor(addon));
+}
+
+/** Lets go of all of one base's guide held, used or not, as `forgetBase` does its channel lists. */
+export function forgetGuide(addon: GuideAddon, base: string): void {
+  const state = stateFor(addon);
+  for (const held of [state.reads, state.singles, state.failures, state.searches] as Array<LRUCache<string, any>>) {
+    for (const key of [...held.keys()]) if (ofBase(key, base)) held.delete(key);
+  }
 }
 
 function stateFor(addon: GuideAddon): State {

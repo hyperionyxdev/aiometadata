@@ -257,3 +257,39 @@ test("a programme still on, on a Dispatcharr catch-up channel, plays live; one t
   // A channel without catch-up never gets the mark.
   assert.equal(channelMetaOf(channelMeta(settings(), { ...archived, catchupDays: 0 }), { type: 'tv' })!.catchupEndedOnly, undefined);
 });
+
+test("a change in Dispatcharr's channels shows at once, not when Live TV's own copy runs out", async () => {
+  realAsked = [];
+  const direct = new DispatcharrLive({ ...settings(), cacheMs: 0 });
+  const addon = withDispatcharr(realAddon, () => direct);
+  const gate: GateDeps = { enabled: () => true, capped: () => false, baseFor: () => DIRECT_BASE, addon };
+  const live = (await liveTvReady(gate, {}))!;
+  const before = await listChannels(addon, live.base, live.catalogs, { startIndex: 0, limit: 50 });
+  assert.deepEqual(before.channels.map((c) => c.meta.name), ['Match TV', 'News One', 'Film Loop']);
+  channels.push({ id: 11, uuid: 'uuid-11', name: 'New Channel', channel_number: 3, channel_group_id: 1, hidden_from_output: false } as any);
+  try {
+    // Dispatcharr's copy past its time is read again behind the one it has; the next look finds the change.
+    await addon.fetchJson(DIRECT_BASE, '/catalog/tv/dispatcharr.json');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await addon.fetchJson(DIRECT_BASE, '/catalog/tv/dispatcharr.json');
+    const after = await listChannels(addon, live.base, live.catalogs, { startIndex: 0, limit: 50 });
+    assert.deepEqual(after.channels.map((c) => c.meta.name), ['Match TV', 'News One', 'New Channel', 'Film Loop']);
+  } finally {
+    channels.pop();
+  }
+});
+
+test("the source mark follows Dispatcharr's settings, and a stream addon's is as before", async () => {
+  const { sourceMark } = await import('../livetv/handlers');
+  const markOf = async (groups: string[]) => {
+    const direct = new DispatcharrLive({ ...settings(), groups });
+    const addon = withDispatcharr(realAddon, () => direct);
+    const live = (await liveTvReady({ enabled: () => true, capped: () => false, baseFor: () => DIRECT_BASE, addon }, {}))!;
+    return sourceMark(live);
+  };
+  assert.notEqual(await markOf([]), await markOf(['News']));
+  assert.equal(await markOf(['News']), await markOf(['News']));
+  const catalog = { type: 'tv', id: 'abc.xtream', name: 'x', guide: true, skip: true, search: true, ids: true, groups: [] };
+  const base = 'https://addon.example/abc';
+  assert.equal(sourceMark({ base, catalogs: [catalog], manifest: { version: '1.2.3' } }), sourceMark({ base, catalogs: [catalog] }));
+});

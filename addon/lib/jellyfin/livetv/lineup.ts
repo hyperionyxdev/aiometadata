@@ -213,6 +213,24 @@ export function purgeLineups(addon: LineupAddon): void {
   purge(stateFor(addon));
 }
 
+/** Whether a key is one held for this base: every key starts with the base's hash (after its kind), or is it. */
+export const ofBase = (key: string, base: string): boolean => {
+  const scope = hash(base);
+  return key === scope || [`${scope}|`, `ids|${scope}|`, `search|${scope}|`].some((start) => key.startsWith(start));
+};
+
+/**
+ * Lets go of all held from one base, used or not: its channel lists, where its channels were found,
+ * and its failures. For a source the server reads itself, which knows when its channels changed
+ * (Dispatcharr), so they show at once rather than when the list's time runs out.
+ */
+export function forgetBase(addon: LineupAddon, base: string): void {
+  const state = stateFor(addon);
+  for (const held of [state.lineups, state.placements, state.assemblies, state.failures, state.unknown, state.schedules] as Array<LRUCache<string, any>>) {
+    for (const key of [...held.keys()]) if (ofBase(key, base)) held.delete(key);
+  }
+}
+
 // The same few names come with every channel.
 const groupNames = new LRUCache<string, string>({ max: 20000, maxSize: 4 * 1024 * 1024, sizeCalculation: (name) => bytesOf(name) });
 
