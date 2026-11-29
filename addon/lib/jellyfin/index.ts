@@ -89,7 +89,7 @@ import { programmesFor } from './livetv/guide';
 import { checkSportsFor, sportsGuideKey } from './sports/live';
 import { gameTagger, registerSports } from './sports/serve';
 import { unnamedChannels } from './livetv/limits';
-import { dispatcharrFor, dispatcharrLive, type DispatcharrLive } from './dispatcharr';
+import { dispatcharrFor, dispatcharrLive, keepLineupsIn, type DispatcharrLive } from './dispatcharr';
 import { DIRECT_BASE, isDirectBase, withDispatcharr } from './dispatcharr/addon';
 import { liveUrlFor } from './dispatcharr/hls';
 import { currentRecorder, mayRecord, registerRecordings, type ChannelRef, type ProgrammeInfo } from './recordings';
@@ -418,6 +418,12 @@ async function resumablePick(req: any, userUUID: string, config: any, type: stri
 const LIVE_MANIFEST_TTL_SECONDS = 7 * 24 * 60 * 60;
 // How long the configuration page waits for Dispatcharr's groups before saying it couldn't read them.
 const LIVE_SOURCES_WAIT_MS = 10 * 1000;
+// How long Dispatcharr's last lineup is kept for the next start: a restart or an image update then
+// has the channels and groups at once (a person held to groups picked keeps their Live TV).
+const DISPATCHARR_LINEUP_TTL_SECONDS = 7 * 24 * 60 * 60;
+keepLineupsIn(redis
+  ? { get: (key) => redis!.get(key), set: (key, value) => redis!.set(key, value, 'EX', DISPATCHARR_LINEUP_TTL_SECONDS) }
+  : null);
 
 // Favourite channels as this server kept them before upstream's Live TV: the channels' ids, with
 // the profile's other server-side preferences.

@@ -24,6 +24,8 @@ const today = iso(now).slice(0, 10);
 let fake: http.Server;
 let url = '';
 let realAsked: string[] = [];
+// While on, the fake Dispatcharr answers nothing, as one that's slow to come up.
+let hanging = false;
 
 const channels = [
   { id: 7, uuid: 'uuid-7', name: 'News One', channel_number: 2, channel_group_id: 1, logo_id: 9, epg_data_id: 3, hidden_from_output: false },
@@ -45,6 +47,7 @@ const routes: Record<string, () => [number, any]> = {
 
 before(async () => {
   fake = http.createServer((req, res) => {
+    if (hanging) return;
     const path = new URL(req.url ?? '/', 'http://fake').pathname;
     const handler = routes[`${req.method} ${path}`];
     const signedIn = req.headers['x-api-key'] === 'KEY';
@@ -368,4 +371,46 @@ test('letting go of a base finds every key held for it', async () => {
     assert.ok(ofBase(key, DIRECT_BASE), key);
   }
   assert.ok(!ofBase(`${hash('https://addon.example/abc')}|tv|x`, DIRECT_BASE));
+});
+
+test("after a restart, Live TV starts on Dispatcharr's lineup kept from before, with a person's picked groups", async () => {
+  const { keepLineupsIn } = await import('./index');
+  const kept = new Map<string, string>();
+  keepLineupsIn({ get: async (key) => kept.get(key) ?? null, set: async (key, value) => kept.set(key, value) });
+  try {
+    // Read once, and kept.
+    await new DispatcharrLive(settings()).lineup();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(kept.size, 1);
+    const [[key, text]] = [...kept];
+    assert.match(key, /^jellyfin:dispatcharr:lineup:[0-9a-f]{24}$/);
+    assert.ok(!text.includes('KEY'));
+    // Started again while Dispatcharr doesn't answer yet.
+    hanging = true;
+    const direct = new DispatcharrLive(settings());
+    const addon = withDispatcharr(realAddon, () => direct);
+    const began = Date.now();
+    await addon.recall(DIRECT_BASE);
+    assert.ok(Date.now() - began < 1500);
+    assert.deepEqual(addon.peek(DIRECT_BASE)?.catalogs[0].extra?.find((e: any) => e.name === 'genre')?.options, ['Sport', 'News', '24/7 Films']);
+    const gate: GateDeps = {
+      enabled: () => true,
+      capped: (config: any) => config?.rated === true,
+      baseFor: () => DIRECT_BASE,
+      pickBase: (picked: string) => picked,
+      addon,
+    };
+    const child = liveTvFor(gate, { rated: true, jellyfinLiveTv: { addon: DIRECT_BASE, groups: ['News'] } });
+    assert.ok(child);
+    const listed = await listChannels(addon, child!.base, child!.catalogs, { startIndex: 0, limit: 50 });
+    assert.deepEqual(listed.channels.map((c) => c.meta.name), ['News One']);
+    // Other settings are another lineup: none kept for them.
+    const other = new DispatcharrLive({ ...settings(), groups: ['Sport'] });
+    await other.restore();
+    assert.equal(other.known(), null);
+  } finally {
+    hanging = false;
+    fake.closeAllConnections?.();
+    keepLineupsIn(null);
+  }
 });

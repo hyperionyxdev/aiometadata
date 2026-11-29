@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 // Copyright (C) 2026 cedya77 and AIOMetadata contributors, see NOTICE
+import { createHash } from 'crypto';
 import consola from 'consola';
+import { inTime } from '../addonReader';
 import { DispatcharrClient } from './client';
 import { Guide, type GuideProgramme } from './guide';
-import { CHANNEL_TYPE, channelIdOf, channelMeta, readLineup, selectChannels, type Lineup } from './lineup';
+import { CHANNEL_TYPE, channelIdOf, channelMeta, lineupFromStored, readLineup, selectChannels, storedLineup, type Lineup } from './lineup';
 import { STREAM_GROUP, catchupSources, liveSources } from './playback';
 import { allowedFor, dispatcharrSettings, settingsFingerprint, type DispatcharrSettings, type WhoProfile } from './settings';
 
@@ -20,6 +22,30 @@ const STREAMS_MS = 60 * 1000;
 const LINEUP_RETRY_MS = 30 * 1000;
 // The longest a chosen version's answer waits for its channel to be switched.
 const SWITCH_WAIT_MS = 3 * 1000;
+// The longest the first lineup after a start waits for the copy kept across restarts.
+const STORE_WAIT_MS = 1000;
+
+/** Where the last lineup read is kept across restarts (the server's Redis). */
+export interface LineupStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<unknown>;
+}
+
+let lineupStore: LineupStore | null = null;
+
+/** Keeps the last lineup read across restarts, or not with null. */
+export function keepLineupsIn(store: LineupStore | null): void {
+  lineupStore = store;
+}
+
+/**
+ * The key a lineup is kept under: the settings that change what's listed, as a hash, never a key or
+ * password. Other settings, another lineup.
+ */
+function storeKeyOf(settings: DispatcharrSettings): string {
+  const parts = [settings.url, settings.streamUrl, settings.xc?.username ?? null, settings.groups];
+  return `jellyfin:dispatcharr:lineup:${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)}`;
+}
 
 /**
  * Live TV read straight from Dispatcharr: the lineup, a day of the guide and a channel's sources,
@@ -32,6 +58,8 @@ export class DispatcharrLive {
   private lineupHeld: Lineup | null = null;
   private lineupLoading: Promise<Lineup> | null = null;
   private lineupFailure: { at: number; error: any } | null = null;
+  private restoring: Promise<void> | null = null;
+  private keptText: string | null = null;
   private status: { at: number; map: Map<string, number> } | null = null;
   private statusLoading: Promise<void> | null = null;
   private statusRefusedAt = 0;
@@ -50,8 +78,42 @@ export class DispatcharrLive {
     return this.lineupHeld;
   }
 
+  /**
+   * The lineup kept from before a restart, once: Live TV then has the channels and groups at once
+   * (a person held to groups picked has their Live TV), while a fresh one is read behind it.
+   */
+  restore(): Promise<void> {
+    const store = lineupStore;
+    if (!store || this.lineupHeld) return Promise.resolve();
+    this.restoring ??= inTime(store.get(storeKeyOf(this.settings)), STORE_WAIT_MS)
+      .then((text) => {
+        const kept = lineupFromStored(text);
+        if (kept && !this.lineupHeld) {
+          this.lineupHeld = kept;
+          logger.info(`Started on the ${kept.channels.length} channels kept from Dispatcharr's last read; reading them afresh`);
+        }
+      })
+      .catch(() => undefined);
+    return this.restoring;
+  }
+
+  /** Kept for the next start, where it changed. */
+  private keep(lineup: Lineup): void {
+    const store = lineupStore;
+    if (!store) return;
+    const text = storedLineup({ ...lineup, at: 0 });
+    if (text === this.keptText) return;
+    this.keptText = text;
+    // Its own read time, not the one compared above, so a kept copy is read afresh after a start.
+    store.set(storeKeyOf(this.settings), storedLineup(lineup)).catch((error: any) => {
+      logger.warn(`Dispatcharr's lineup couldn't be kept for the next start: ${error?.message || error}`);
+      this.keptText = null;
+    });
+  }
+
   /** The lineup: a fresh copy, else a kept one at once while a new one is read, else the first read. */
   async lineup(): Promise<Lineup> {
+    if (!this.lineupHeld) await this.restore();
     const held = this.lineupHeld;
     if (held && Date.now() - held.at < this.settings.cacheMs) return held;
     // Never read yet and just failed: every request in the next moments fails at once rather than waiting again.
@@ -59,6 +121,7 @@ export class DispatcharrLive {
     this.lineupLoading ??= readLineup(this.client, this.settings)
       .then((lineup) => {
         this.lineupFailure = null;
+        this.keep(lineup);
         return (this.lineupHeld = lineup);
       })
       .catch((error: any) => {

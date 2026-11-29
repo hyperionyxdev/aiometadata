@@ -36,6 +36,32 @@ export interface Lineup {
   at: number;
 }
 
+/** A lineup as kept across restarts: its parts, without the lookup it's rebuilt with. */
+export function storedLineup(lineup: Lineup): string {
+  return JSON.stringify({ channels: lineup.channels, groups: lineup.groups, accounts: [...lineup.accounts], inactive: [...lineup.inactive], at: lineup.at });
+}
+
+/** A lineup kept across restarts, rebuilt; null for anything that isn't one. */
+export function lineupFromStored(text: string | null | undefined): Lineup | null {
+  if (!text) return null;
+  try {
+    const kept = JSON.parse(text);
+    if (!Array.isArray(kept?.channels) || !Array.isArray(kept.groups) || !Number.isFinite(kept.at)) return null;
+    const channels: DispatcharrChannel[] = kept.channels.filter((c: any) =>
+      c && Number.isFinite(c.id) && typeof c.uuid === 'string' && typeof c.metaId === 'string' && typeof c.name === 'string' && typeof c.group === 'string');
+    return {
+      channels,
+      byMetaId: new Map(channels.map((c) => [c.metaId, c])),
+      groups: kept.groups.filter((g: unknown): g is string => typeof g === 'string'),
+      accounts: new Map(Array.isArray(kept.accounts) ? kept.accounts.filter((a: any) => Array.isArray(a) && a.length === 2) : []),
+      inactive: new Set(Array.isArray(kept.inactive) ? kept.inactive.filter(Number.isFinite) : []),
+      at: kept.at,
+    };
+  } catch {
+    return null;
+  }
+}
+
 const finite = (value: unknown): number | null => {
   const n = Number(value);
   return value !== null && value !== undefined && value !== '' && Number.isFinite(n) ? n : null;
