@@ -1020,7 +1020,9 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
     // its Live TV opens. A channel that can't be placed in time counts as outside them.
     reachFor: async (req: any) => {
       const live = await liveAllowed(req, liveTv);
-      if (!live?.held) return null;
+      // No Live TV just now (as while Dispatcharr's list is read afresh): no channel, not every one.
+      if (!live) return async () => new Set<string>();
+      if (!live.held) return null;
       return async (channels) => {
         const placements = await placementsFor(liveTvGate.addon, live.base, live.reach, channels, { waitMs: RECORDING_REACH_WAIT_MS });
         const inReach = new Set<string>();
@@ -2089,8 +2091,9 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
 
     const client = clientFor(req, config);
     // Dispatcharr's links for a profile held to some Live TV groups carry no XC login: the login
-    // reaches every channel of its user.
-    const withLogin = direct ? !(await liveAllowed(req, liveTv))?.held : true;
+    // reaches every channel of its user. Without Live TV just now, nor do they.
+    const access = direct ? await liveAllowed(req, liveTv) : null;
+    const withLogin = !direct || (access !== null && !access.held);
     const cacheKey = `${streamCacheKey(req.params.userUUID, profileKey(config), stremioType, stremioId, client)}${cache ? '' : `:${addonHash(base)}`}${withLogin ? '' : ':plain'}`;
 
     const streams =
