@@ -45,7 +45,10 @@ export function registerJellyfinDashboardRoutes(addon: any, deps: any): void {
     const jellyfin = require('./index');
     const byGuide = new Map<string, { config: any; configurations: string[] }>();
     for (const userUUID of ((await database.getAllUserUUIDs().catch(() => [])) as string[]).slice(0, 50)) {
-      const config = await database.getUserConfig(userUUID).catch(() => null);
+      // With its UUID, as a signed-in request's configuration has it: a server that names who gets
+      // Dispatcharr's Live TV finds those it names by it.
+      const stored = await database.getUserConfig(userUUID).catch(() => null);
+      const config = stored ? { ...stored, userUUID } : null;
       const guide = config ? await jellyfin.sportsGuideOf(config) : null;
       if (!guide) continue;
       const held = byGuide.get(guide);
@@ -232,8 +235,9 @@ export function registerJellyfinDashboardRoutes(addon: any, deps: any): void {
   // How well the configuration's Live TV guide matches the day's games, before the apps show any.
   addon.get("/api/dashboard/jellyfin/:userUUID/sports-check", jellyfinRoute({ reach: "config", heavy: true }), async (req, res) => {
     try {
-      const config = await database.getUserConfig(String(req.params.userUUID)).catch(() => null);
-      const check = config ? await require('./index').checkSports(config) : null;
+      const userUUID = String(req.params.userUUID);
+      const stored = await database.getUserConfig(userUUID).catch(() => null);
+      const check = stored ? await require('./index').checkSports({ ...stored, userUUID }) : null;
       if (!check) {
         res.status(404).json({ error: 'No such configuration, or it has no Live TV' });
         return;

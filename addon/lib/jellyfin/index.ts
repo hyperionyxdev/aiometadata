@@ -544,10 +544,13 @@ async function userFor(
     user.Policy = { ...user.Policy, SyncPlayAccess: 'None' };
   }
   if (liveTv && scoped) {
-    await liveTvRecall(liveTvGate, scoped);
-    const live = liveTvFor(liveTvGate, scoped) !== null;
+    // With the configuration's UUID, as a signed-in request's configuration has it: without it, a
+    // server that names who gets Dispatcharr's Live TV told those it names they had none.
+    const who = { ...scoped, userUUID: owner!.userUUID };
+    await liveTvRecall(liveTvGate, who);
+    const live = liveTvFor(liveTvGate, who) !== null;
     // Recording offered where Live TV is and this profile may record.
-    user.Policy = { ...user.Policy, EnableLiveTvAccess: live, EnableLiveTvManagement: live && recordsFor({ ...scoped, userUUID: owner!.userUUID }) };
+    user.Policy = { ...user.Policy, EnableLiveTvAccess: live, EnableLiveTvManagement: live && recordsFor(who) };
   }
   return user;
 }
