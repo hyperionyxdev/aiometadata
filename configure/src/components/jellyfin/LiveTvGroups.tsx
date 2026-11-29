@@ -77,11 +77,9 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, rated, value, o
 
   const unreadable = server ? server.groups === null : !readable || (check !== undefined && !check.ok);
   const none = server ? server.groups !== null && !groups.length : check?.ok && !groups.length;
-  const reading = !server && readable && check === undefined;
-  // Said rather than hidden, where nothing can be picked: with a content rating, none picked is no
-  // Live TV, and a row that wasn't there left no way to tell why or what to change.
-  if (reading && !value) return null;
-  if (none && !value && !rated) return null;
+  // Nothing to pick and nothing picked: hidden, as upstream, except for someone with a content
+  // rating, for whom none picked is no Live TV: said, so there's a way to tell why.
+  if (!groups.length && !value && !(rated && (unreadable || none))) return null;
 
   const set = (next: string[]) => onChange(withGroups(stale ? undefined : value, url, next));
   const toggle = (group: string) => set(picked.has(group) ? [...picked].filter((g) => g !== group) : [...picked, group]);

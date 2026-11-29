@@ -5366,15 +5366,17 @@ export function register(addon: any, options: { loginRateLimit?: any; enabled?: 
       res.status(404).json({ error: 'No such configuration' });
       return;
     }
-    // Read once for everyone it serves, and not waited on for long.
-    let direct: Promise<string[] | null> | null = null;
-    const directGroups = () => (direct ??= inTime(liveTvGate.addon.manifest(DIRECT_BASE), LIVE_SOURCES_WAIT_MS)
-      .then((manifest) => (manifest ? [...new Set(liveCatalogs(manifest).flatMap((c) => c.groups))] : null))
+    // Read once for everyone it serves, and not waited on for long. Null where Dispatcharr's channels
+    // haven't been read (its manifest then lists no groups): "none" would offer to clear a pick.
+    let read: Promise<string[] | null> | null = null;
+    const directGroups = (direct: DispatcharrLive) => (read ??= inTime(liveTvGate.addon.manifest(DIRECT_BASE), LIVE_SOURCES_WAIT_MS)
+      .then((manifest) => (manifest && direct.known() ? [...new Set(liveCatalogs(manifest).flatMap((c) => c.groups))] : null))
       .catch(() => null));
     const profiles = await Promise.all(listProfiles(config, userUUID).map(async (profile) => {
       const scoped = { ...scopeConfigToProfile({ ...config }, userUUID, profile.id ?? null), userUUID };
-      if (!liveTvEnabled() || !dispatcharrOf(scoped)) return { profile: profile.id ?? null, source: 'addon' };
-      return { profile: profile.id ?? null, source: 'dispatcharr', addon: DIRECT_BASE, groups: await directGroups() };
+      const direct = liveTvEnabled() ? dispatcharrOf(scoped) : null;
+      if (!direct) return { profile: profile.id ?? null, source: 'addon' };
+      return { profile: profile.id ?? null, source: 'dispatcharr', addon: DIRECT_BASE, groups: await directGroups(direct) };
     }));
     res.json({ profiles });
   });
