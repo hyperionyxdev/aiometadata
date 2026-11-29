@@ -220,7 +220,7 @@ export function programItems(deps: LiveTvDeps, req: any, items: GuideItem[], now
   return items.map(({ channel, programme }) => {
     let parts = known.get(channel);
     if (!parts) known.set(channel, (parts = channelParts(deps, serverId, channel)));
-    return programItem(deps, serverId, channel, programme, { opened, catchup: caughtUp(channel.meta, programme.start, now), parts, game: tag?.(channel, programme) });
+    return programItem(deps, serverId, channel, programme, { opened, catchup: caughtUp(channel.meta, programme.start, now, programme.end), parts, game: tag?.(channel, programme) });
   });
 }
 

@@ -130,7 +130,9 @@ export function channelMeta(settings: DispatcharrSettings, channel: DispatcharrC
     genres: [channel.group],
     ...(channel.number !== null ? { channelNumber: String(channel.number) } : {}),
     ...(now ? { description: `Now: ${now}` } : {}),
-    behaviorHints: { isLive: true, ...(channel.catchupDays ? { catchupDays: channel.catchupDays } : {}) },
+    // Dispatcharr's catch-up (the provider's timeshift) is asked for a programme's whole length, so
+    // only for one that has ended: one still on plays live.
+    behaviorHints: { isLive: true, ...(channel.catchupDays ? { catchupDays: channel.catchupDays, catchupEndedOnly: true } : {}) },
   };
 }
 

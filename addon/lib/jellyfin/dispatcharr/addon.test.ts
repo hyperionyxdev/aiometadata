@@ -234,3 +234,26 @@ test('a person without a rating keeps every Dispatcharr group, or only those pic
   assert.deepEqual(groupsOf(only), ['Sport']);
   assert.deepEqual(only!.reach.flatMap((c) => c.groups), ['Sport']);
 });
+
+test("a programme still on, on a Dispatcharr catch-up channel, plays live; one that's ended plays from catch-up", async () => {
+  const { channelMeta } = await import('./lineup');
+  const { channelMetaOf } = await import('../livetv/lineup');
+  const { caughtUp } = await import('../livetv/guide');
+  const archived = { id: 7, uuid: 'uuid-7', metaId: 'dispatcharr:7', number: 2, name: 'News One', group: 'News', logoId: null, epgDataId: null, catchupDays: 3 };
+  const meta = channelMetaOf(channelMeta(settings(), archived), { type: 'tv' })!;
+  assert.equal(meta.catchupDays, 3);
+  assert.equal(meta.catchupEndedOnly, true);
+  const hour = 3600000;
+  // Started an hour ago and still on: live, not a recording of a length.
+  assert.equal(caughtUp(meta, now - hour, now, now + hour), false);
+  // Ended: from catch-up.
+  assert.equal(caughtUp(meta, now - 2 * hour, now, now - hour), true);
+  // Asked without its end (whether a time can be in the archive at all): within the days kept.
+  assert.equal(caughtUp(meta, now - hour, now), true);
+  // A stream addon's channel without the mark still plays one on now from its start.
+  const addonMeta = channelMetaOf({ id: 'tv:1', name: 'Addon', behaviorHints: { catchupDays: 3 } }, { type: 'tv' })!;
+  assert.equal(addonMeta.catchupEndedOnly, undefined);
+  assert.equal(caughtUp(addonMeta, now - hour, now, now + hour), true);
+  // A channel without catch-up never gets the mark.
+  assert.equal(channelMetaOf(channelMeta(settings(), { ...archived, catchupDays: 0 }), { type: 'tv' })!.catchupEndedOnly, undefined);
+});

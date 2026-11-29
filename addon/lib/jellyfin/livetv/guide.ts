@@ -466,7 +466,12 @@ export function filterProgrammes(items: GuideItem[], ask: Ask, now: number): { i
   return { items: kept.slice(startIndex, startIndex + limit), total: kept.length };
 }
 
-export function caughtUp(meta: Pick<ChannelMeta, 'catchupDays'>, startMs: number, now: number): boolean {
+/**
+ * Whether a programme starting then can be played from its start. Given its end, one still on is
+ * live where the channel's catch-up holds only ended programmes.
+ */
+export function caughtUp(meta: Pick<ChannelMeta, 'catchupDays' | 'catchupEndedOnly'>, startMs: number, now: number, endMs?: number): boolean {
+  if (endMs !== undefined && meta.catchupEndedOnly && endMs > now) return false;
   return meta.catchupDays !== undefined && now - meta.catchupDays * DAY_MS <= startMs && startMs <= now;
 }
 
@@ -499,7 +504,7 @@ export async function programmeTarget(
   };
   // One still on at midnight is on the next day's page too.
   const programme = (await startingIn(startMs)) ?? (await startingIn((Math.floor(startMs / DAY_MS) + 1) * DAY_MS));
-  if (programme && caughtUp(placement.meta, programme.start, addon.now())) {
+  if (programme && caughtUp(placement.meta, programme.start, addon.now(), programme.end)) {
     return { channel, programme, live: false, streamId: programme.id, runtimeMs: programme.end - programme.start };
   }
   return { channel, programme, live: true, streamId: placement.meta.id };

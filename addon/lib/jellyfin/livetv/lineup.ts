@@ -44,6 +44,11 @@ export interface ChannelMeta {
   poster?: string;
   channelNumber?: string;
   catchupDays?: number;
+  /**
+   * Its catch-up holds only programmes that have ended: one still on plays live, never from its
+   * start (`behaviorHints.catchupEndedOnly`).
+   */
+  catchupEndedOnly?: boolean;
   /** The groups the addon says it is in. */
   groups?: string[];
 }
@@ -230,6 +235,7 @@ export function channelMetaOf(entry: any, catalog: Pick<LiveCatalog, 'type'>): C
   if (number) meta.channelNumber = number;
   const catchup = Number(entry.behaviorHints?.catchupDays);
   if (Number.isFinite(catchup) && catchup > 0) meta.catchupDays = catchup;
+  if (meta.catchupDays && entry.behaviorHints?.catchupEndedOnly === true) meta.catchupEndedOnly = true;
   const groups = (Array.isArray(entry.genres) ? entry.genres : []).filter((g: unknown): g is string => groupNameOf(g) !== undefined);
   if (groups.length) meta.groups = groups.slice(0, MAX_GROUPS_KEPT).map(groupName);
   return meta;
