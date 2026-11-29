@@ -128,8 +128,9 @@ Dispatcharr that can't be reached, or answers slower than Live TV waits for a re
 an addon's), gives what is already held, or empty lists, rather than an error.
 
 - **Changes show within minutes.** Live TV keeps its own copy of the channel list (an hour) and the
-  guide (half an hour) over Dispatcharr's. While Live TV is in use, Dispatcharr's channels are looked
-  at every minute (read again only once `JELLYFIN_DISPATCHARR_CACHE_SECONDS` has passed): a channel
+  guide (half an hour) over Dispatcharr's. While Live TV is in use (asked of in the last half hour),
+  Dispatcharr's channels are looked at every minute (read again only once
+  `JELLYFIN_DISPATCHARR_CACHE_SECONDS` has passed): a channel
   added, removed, renamed or renumbered, or a change to these settings in the dashboard, lets go of
   Live TV's copies, and the Live TV view's source mark changes with the settings.
 - **A person's Live TV groups** (Configuration › People › a person › Live TV groups) list

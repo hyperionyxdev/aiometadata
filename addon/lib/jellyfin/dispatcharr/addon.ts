@@ -20,9 +20,14 @@ const CATALOG_ID = 'dispatcharr';
 const FIRST_READ_MS = 3000;
 // The longest the manifest waits for a lineup never read, before it gives its catalog without groups.
 const MANIFEST_WAIT_MS = 10 * 1000;
+// A read Live TV gives no time of its own: a stream addon's get five seconds; Dispatcharr's reads
+// are heavier (its lineup, a day of its guide), and are given longer.
+const READ_MS = 15 * 1000;
 // How often Dispatcharr's lineup is looked at while Live TV is in use: it's read again only once its
 // own copy is past JELLYFIN_DISPATCHARR_CACHE_SECONDS, so most looks cost nothing.
 const WATCH_MS = 60 * 1000;
+// In use: Live TV asked of Dispatcharr this lately. Past it, nothing is looked at until it's asked again.
+const IN_USE_MS = 30 * 60 * 1000;
 
 /**
  * What Live TV would show differently from a lineup: its channels as clients see them, and the
@@ -33,8 +38,14 @@ function lineupMark(direct: DispatcharrLive, lineup: Lineup): string {
   return createHash('sha256').update(JSON.stringify([settingsFingerprint(direct.settings), lineup.groups, channels])).digest('hex');
 }
 
-/** Which Dispatcharr Live TV comes from, for the Live TV view's source mark: its settings, as a short hash. */
-export const settingsMark = (direct: DispatcharrLive): string => settingsFingerprint(direct.settings).slice(0, 12);
+/**
+ * Which Dispatcharr Live TV comes from, for the Live TV view's source mark, which clients see: a short
+ * hash of the settings that change what's listed, never of a key or password.
+ */
+export function settingsMark(direct: DispatcharrLive): string {
+  const { url, streamUrl, xc, users, groups, name } = direct.settings;
+  return createHash('sha256').update(JSON.stringify([url, streamUrl, xc?.username ?? null, users, groups, name])).digest('hex').slice(0, 12);
+}
 
 export const isDirectBase = (base: string): boolean => base === DIRECT_BASE;
 
@@ -127,7 +138,11 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
   // an hour. A lineup read that differs from the one before (channels, groups, or the settings it was
   // read with) lets go of them, so a change in Dispatcharr or the dashboard shows at once.
   let seen: { lineup: Lineup; mark: string } | null = null;
+  let askedAt = 0;
+  // Those set up before the settings changed may still finish a read: only the current one counts.
+  const waited = new WeakSet<DispatcharrLive>();
   const noticeChanges = (direct: DispatcharrLive): void => {
+    if (live() !== direct) return;
     const lineup = direct.known();
     if (!lineup || seen?.lineup === lineup) return;
     const mark = lineupMark(direct, lineup);
@@ -141,7 +156,7 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
   // Looked at while Live TV answers from its copies and asks Dispatcharr nothing, once it has asked
   // at all: a change, or settings changed in the dashboard, is then seen within minutes.
   const watch = setInterval(() => {
-    const direct = seen ? live() : null;
+    const direct = seen && Date.now() - askedAt < IN_USE_MS ? live() : null;
     if (direct) direct.lineup().then(() => noticeChanges(direct), () => undefined);
   }, WATCH_MS);
   watch.unref?.();
@@ -151,6 +166,7 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
       if (!isDirectBase(base)) return addon.manifest(base);
       const direct = live();
       if (!direct) return null;
+      askedAt = Date.now();
       // Its groups come with the lineup; a lineup that can't be read in time still gives the catalog.
       await inTime(direct.lineup().catch(() => undefined), MANIFEST_WAIT_MS);
       noticeChanges(direct);
@@ -165,19 +181,25 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
       if (!isDirectBase(base)) return addon.recall(base);
       const direct = live();
       if (!direct) return;
+      askedAt = Date.now();
       const reading = direct.lineup().catch(() => undefined);
-      // Never read (a start, or settings changed): a moment's wait, so the first Live TV view has
-      // the groups, as a stream addon's manifest recalled has them. Read since: kept fresh behind.
-      if (!direct.known()) await inTime(reading, FIRST_READ_MS);
+      // Never read (a start, or settings changed): a moment's wait, once, so the first Live TV view
+      // has the groups, as a stream addon's manifest recalled has them. Not again while Dispatcharr
+      // can't be read: every view would wait for nothing. Read since: kept fresh behind.
+      if (!direct.known() && !waited.has(direct)) {
+        waited.add(direct);
+        await inTime(reading, FIRST_READ_MS);
+      }
     },
     async fetchJson(base, path, timeoutMs, until) {
       if (!isDirectBase(base)) return addon.fetchJson(base, path, timeoutMs, until);
       const direct = live();
       if (!direct) return null;
-      // Within the time Live TV gives a read, as a stream addon's are: past it, none (Live TV then
-      // answers with what it has), while Dispatcharr's read carries on and is kept for the next ask.
-      const left = until !== undefined ? until - addon.now() : undefined;
-      const limit = [timeoutMs, left].filter((ms): ms is number => ms !== undefined && Number.isFinite(ms));
+      askedAt = Date.now();
+      // Within the time Live TV gives a read, as a stream addon's are (`until` only bounds a stream
+      // addon's pause when it asks Live TV to slow down, so it isn't a limit here): past it, none, and
+      // Live TV answers with what it has, while Dispatcharr's read carries on for the next ask.
+      const ms = timeoutMs ?? READ_MS;
       const reading = answer(direct, path).then(
         (body) => {
           noticeChanges(direct);
@@ -188,8 +210,6 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
           return null;
         }
       );
-      if (!limit.length) return reading;
-      const ms = Math.min(...limit);
       return ms > 0 ? ((await inTime(reading, ms)) ?? null) : null;
     },
     paused(base) {

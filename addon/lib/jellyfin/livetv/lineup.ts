@@ -213,11 +213,8 @@ export function purgeLineups(addon: LineupAddon): void {
   purge(stateFor(addon));
 }
 
-/** Whether a key is one held for this base: every key starts with the base's hash (after its kind), or is it. */
-export const ofBase = (key: string, base: string): boolean => {
-  const scope = hash(base);
-  return key === scope || [`${scope}|`, `ids|${scope}|`, `search|${scope}|`].some((start) => key.startsWith(start));
-};
+/** Whether a key is one held for this base: every such key names the base's hash among its parts. */
+export const ofBase = (key: string, base: string): boolean => key.split('|').includes(hash(base));
 
 /**
  * Lets go of all held from one base, used or not: its channel lists, where its channels were found,

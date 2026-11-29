@@ -291,10 +291,30 @@ test("a change in Dispatcharr's channels shows at once, not when Live TV's own c
   }
 });
 
-test("a read past Live TV's time for it gives none, as a stream addon's would", async () => {
+test("a read keeps to the time Live TV gives it, and a pause's deadline isn't one", async () => {
+  // A Dispatcharr that never answers.
+  const silent = http.createServer(() => undefined);
+  await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  try {
+    const slow = new DispatcharrLive({ ...settings(), url: `http://127.0.0.1:${(silent.address() as AddressInfo).port}` });
+    const addon = withDispatcharr(realAddon, () => slow);
+    const began = Date.now();
+    assert.equal(await addon.fetchJson(DIRECT_BASE, '/catalog/tv/dispatcharr.json', 200), null);
+    assert.ok(Date.now() - began < 2000);
+    // Waited for once after a start, not on every view while Dispatcharr can't be read.
+    const first = Date.now();
+    await addon.recall(DIRECT_BASE);
+    assert.ok(Date.now() - first >= 2500);
+    const again = Date.now();
+    await addon.recall(DIRECT_BASE);
+    assert.ok(Date.now() - again < 500);
+  } finally {
+    silent.closeAllConnections?.();
+    silent.close();
+  }
+  // `until` bounds only a stream addon's pause: a read past it still answers.
   const { addon } = setUp();
-  assert.equal(await addon.fetchJson(DIRECT_BASE, '/catalog/tv/dispatcharr.json', undefined, addon.now() - 1), null);
-  assert.ok((await addon.fetchJson(DIRECT_BASE, '/catalog/tv/dispatcharr.json', 5000))?.metas.length);
+  assert.ok((await addon.fetchJson(DIRECT_BASE, '/catalog/tv/dispatcharr.json', undefined, addon.now() - 1))?.metas.length);
 });
 
 test('the first Live TV view after a start has the groups', async () => {
@@ -319,6 +339,15 @@ test("the source mark follows Dispatcharr's settings, and a stream addon's is as
   assert.equal(sourceMark({ base, catalogs: [catalog], manifest: { version: '1.2.3' } }), sourceMark({ base, catalogs: [catalog] }));
 });
 
+test("the settings mark clients see names what's listed, never a key or password", async () => {
+  const { settingsMark } = await import('./addon');
+  const mark = (over: Partial<DispatcharrSettings>) => settingsMark(new DispatcharrLive({ ...settings(), ...over }));
+  assert.equal(mark({ apiKey: 'one' }), mark({ apiKey: 'two' }));
+  assert.equal(mark({ xc: { username: 'u', password: 'p1' } }), mark({ xc: { username: 'u', password: 'p2' } }));
+  assert.notEqual(mark({ xc: { username: 'u', password: 'p' } }), mark({ xc: { username: 'v', password: 'p' } }));
+  assert.notEqual(mark({ groups: [] }), mark({ groups: ['News'] }));
+});
+
 test("a games list is kept for the groups a person is held to, and names no addon's address", async () => {
   const { guideKeyOf } = await import('../sports/live');
   const catalog = { type: 'tv', id: 'dispatcharr', name: 'D', guide: true, skip: false, search: true, ids: true, groups: ['News', 'Sport'] };
@@ -329,4 +358,14 @@ test("a games list is kept for the groups a person is held to, and names no addo
   assert.notEqual(news, sport);
   const viaAddon = guideKeyOf({ base: 'https://addon.example/secret-login', catalogs: [{ ...catalog, id: 'abc.xtream' }] });
   assert.ok(!viaAddon.includes('secret') && !viaAddon.includes('addon.example'));
+});
+
+test('letting go of a base finds every key held for it', async () => {
+  const { ofBase } = await import('../livetv/lineup');
+  const { hash } = await import('../addonReader');
+  const scope = hash(DIRECT_BASE);
+  for (const key of [scope, `${scope}|tv|dispatcharr`, `ids|${scope}|tv|x`, `search|${scope}|tv|dispatcharr`, `tv|dispatcharr|${scope}|7`, `ids|tv|dispatcharr|${scope}|7`]) {
+    assert.ok(ofBase(key, DIRECT_BASE), key);
+  }
+  assert.ok(!ofBase(`${hash('https://addon.example/abc')}|tv|x`, DIRECT_BASE));
 });
