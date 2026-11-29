@@ -80,7 +80,7 @@ export async function livePlayback(
   const allowHeaders = req.body?.EnableRequiredHttpHeaders === true;
 
   if (descriptor.k === 'program') {
-    const target = await programmeTarget(deps.addon, live.base, live.reach, descriptor, { playing: true });
+    const target = await programmeTarget(deps.addon, live.base, live.reach, descriptor, { playing: true, held: live.held === true });
     if (!target) return NOT_FOUND;
     const { meta } = target.channel;
     if (!target.live && target.runtimeMs) {
@@ -150,7 +150,7 @@ export async function liveSearch(
   const after = Math.max(0, from - found.length);
   const items = [
     ...(page.length ? await channelItems(deps, req, live, page, await favouriteKeys(deps, req, config), true) : []),
-    ...programItems(deps, req, aired.slice(after, after + end - from - page.length), now),
+    ...programItems(deps, req, aired.slice(after, after + end - from - page.length), now, false, undefined, live.held === true),
   ];
   return { items, total: found.length + aired.length, rest };
 }

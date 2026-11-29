@@ -44,6 +44,12 @@ Players are sent to Dispatcharr's own links, under `JELLYFIN_DISPATCHARR_STREAM_
 - catch-up: `/timeshift/<xc user>/<xc password>/<minutes>/<YYYY-MM-DD:HH-MM>/<channel id>.ts`;
 - a logo: `/api/channels/logos/<id>/cache/`.
 
+A link with the XC login in it would let whoever holds it reach every channel of that user. A
+profile held to its Live TV groups (one whose picked groups are its only ones, as a rated
+profile's are unless set otherwise) is therefore never sent one: its channels play from
+`/proxy/ts/stream/<channel uuid>`, and as there is no catch-up link without the login, a programme
+that has ended plays the channel live for it, and its guide doesn't offer catch-up.
+
 Clients other than Hyperion are sent a channel as HLS, as on `live-tv`.
 
 ## Settings
@@ -78,7 +84,8 @@ the Jellyfin API with `JELLYFIN_API_ENABLED=true`.
 ### Who should get it
 
 The Dispatcharr login and the XC login are the server's, not a profile's: everyone who gets this
-Live TV sees the same channels and plays as the same XC user. On a server only you and your
+Live TV sees the same channels and plays as the same XC user (bar a profile held to its groups,
+above, which keeps to them and plays from Dispatcharr's own links). On a server only you and your
 household use, leave `JELLYFIN_DISPATCHARR_USERS` empty. On a server other people can sign up to,
 list your own configuration (or profiles), or they will get your channels too.
 

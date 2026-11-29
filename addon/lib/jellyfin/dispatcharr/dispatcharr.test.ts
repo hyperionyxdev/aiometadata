@@ -462,6 +462,23 @@ test('with an XC login, Auto plays as that user and a programme that has ended p
   assert.equal(timeshiftStamp(Date.UTC(2030, 0, 1, 10, 5) / 1000), '2030-01-01:10-05');
 });
 
+test('without the login, as a profile held to some groups gets them, links carry no XC login and nothing plays from catch-up', async () => {
+  const xc = { username: 'viewer', password: 'x/c' };
+  const a = live({ xc });
+  const streams = await a.streams('tv', 'dispatcharr:7', { withLogin: false });
+  assert.equal(streams[0].url, 'https://tv.example/proxy/ts/stream/uuid-7');
+  assert.ok(streams.every((s) => !s.url.includes('viewer') && !s.url.includes('x%2Fc')));
+  const s = Math.floor(now / 1000);
+  const start = s - 5400;
+  assert.deepEqual(await a.streams('tv', `dispatcharr:7:${start}:${start + 1800}`, { withLogin: false }), []);
+  assert.equal((await a.streams('tv', `dispatcharr:7:${s - 60}:${s + 60}`, { withLogin: false }))[0].url, 'https://tv.example/proxy/ts/stream/uuid-7');
+  // Switching keeps to Dispatcharr's own links too.
+  const switching = await live({ xc, switchStreams: true }).streams('tv', 'dispatcharr:7', { withLogin: false });
+  assert.ok(switching.every((source) => source.url.startsWith('https://tv.example/proxy/ts/stream/uuid-7')));
+  // Asked with the login, the same channel plays as the XC user.
+  assert.equal((await a.streams('tv', 'dispatcharr:7'))[0].url, 'https://tv.example/live/viewer/x%2Fc/7.ts');
+});
+
 test('without an XC login a programme that has ended has nothing to play', async () => {
   const s = Math.floor(now / 1000);
   assert.deepEqual(await live().streams('tv', `dispatcharr:7:${s - 7200}:${s - 3600}`), []);

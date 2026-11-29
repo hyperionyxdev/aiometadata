@@ -219,8 +219,11 @@ export class DispatcharrLive {
   /**
    * The sources for a channel (`dispatcharr:7`) or a programme (`dispatcharr:7:<start>:<end>`): a
    * programme plays live while it's on, and from catch-up once it has ended, where the channel has it.
+   * Without the login, the links are Dispatcharr's own, which carry no XC login: there's then no
+   * catch-up, which only an XC link plays.
    */
-  async streams(type: string, metaId: string): Promise<any[]> {
+  async streams(type: string, metaId: string, { withLogin = true }: { withLogin?: boolean } = {}): Promise<any[]> {
+    const settings: DispatcharrSettings = withLogin ? this.settings : { ...this.settings, xc: undefined };
     if (type !== CHANNEL_TYPE) return [];
     const id = channelIdOf(metaId);
     if (!id) return [];
@@ -231,10 +234,10 @@ export class DispatcharrLive {
     if (Number.isFinite(start) && Number.isFinite(end)) {
       const now = Date.now() / 1000;
       if (start > now) return [];
-      if (end <= now) return catchupSources(this.settings, channel, start, end, now);
+      if (end <= now) return catchupSources(settings, channel, start, end, now);
     }
     const [streams, active] = await Promise.all([this.streamsOf(channel.id), this.activeStreams()]);
-    return liveSources(this.settings, lineup, channel, streams, active);
+    return liveSources(settings, lineup, channel, streams, active);
   }
 
   /**

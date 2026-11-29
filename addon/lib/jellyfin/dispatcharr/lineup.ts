@@ -157,8 +157,8 @@ export function channelMeta(settings: DispatcharrSettings, channel: DispatcharrC
     ...(channel.number !== null ? { channelNumber: String(channel.number) } : {}),
     ...(now ? { description: `Now: ${now}` } : {}),
     // Dispatcharr's catch-up (the provider's timeshift) is asked for a programme's whole length, so
-    // only for one that has ended: one still on plays live.
-    behaviorHints: { isLive: true, ...(channel.catchupDays ? { catchupDays: channel.catchupDays, catchupEndedOnly: true } : {}) },
+    // only for one that has ended: one still on plays live. Its links carry the XC login.
+    behaviorHints: { isLive: true, ...(channel.catchupDays ? { catchupDays: channel.catchupDays, catchupEndedOnly: true, catchupCarriesLogin: true } : {}) },
   };
 }
 

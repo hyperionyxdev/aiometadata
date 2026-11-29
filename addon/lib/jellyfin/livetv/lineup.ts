@@ -49,6 +49,11 @@ export interface ChannelMeta {
    * start (`behaviorHints.catchupEndedOnly`).
    */
   catchupEndedOnly?: boolean;
+  /**
+   * Its catch-up links carry the addon's login, which reaches every channel: they're for profiles
+   * that do (`behaviorHints.catchupCarriesLogin`).
+   */
+  catchupCarriesLogin?: boolean;
   /** The groups the addon says it is in. */
   groups?: string[];
 }
@@ -251,6 +256,7 @@ export function channelMetaOf(entry: any, catalog: Pick<LiveCatalog, 'type'>): C
   const catchup = Number(entry.behaviorHints?.catchupDays);
   if (Number.isFinite(catchup) && catchup > 0) meta.catchupDays = catchup;
   if (meta.catchupDays && entry.behaviorHints?.catchupEndedOnly === true) meta.catchupEndedOnly = true;
+  if (meta.catchupDays && entry.behaviorHints?.catchupCarriesLogin === true) meta.catchupCarriesLogin = true;
   const groups = (Array.isArray(entry.genres) ? entry.genres : []).filter((g: unknown): g is string => groupNameOf(g) !== undefined);
   if (groups.length) meta.groups = groups.slice(0, MAX_GROUPS_KEPT).map(groupName);
   return meta;

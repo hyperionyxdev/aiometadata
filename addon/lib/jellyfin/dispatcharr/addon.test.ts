@@ -224,6 +224,7 @@ test('a person with a content rating gets just the Dispatcharr groups picked for
   assert.deepEqual(groupsOf(live), ['News']);
   // Held to them in search and the groups menu too, with the rating.
   assert.deepEqual(live!.reach.flatMap((c) => c.groups), ['News']);
+  assert.equal(live!.held, true);
   const channels = await listChannels(gate.addon, live!.base, live!.catalogs, { startIndex: 0, limit: 50 });
   assert.deepEqual(channels.channels.map((c) => c.meta.name), ['News One']);
 });
@@ -239,10 +240,17 @@ test("groups picked from a stream addon don't hold a person on Dispatcharr", asy
 
 test('a person without a rating keeps every Dispatcharr group, or only those picked when asked', async () => {
   const gate = pickGate();
-  assert.deepEqual(groupsOf(await liveTvReady(gate, {})), ['Sport', 'News', '24/7 Films']);
+  const all = await liveTvReady(gate, {});
+  assert.deepEqual(groupsOf(all), ['Sport', 'News', '24/7 Films']);
+  assert.ok(!all!.held);
+  // Picked, but not as the only ones: lists show them, and every channel can still be reached.
+  const shown = await liveTvReady(gate, { jellyfinLiveTv: pickOf(DIRECT_BASE, ['Sport'], { on: false, rated: false }) });
+  assert.deepEqual(groupsOf(shown), ['Sport']);
+  assert.ok(!shown!.held);
   const only = await liveTvReady(gate, { jellyfinLiveTv: pickOf(DIRECT_BASE, ['Sport'], { on: true, rated: false }) });
   assert.deepEqual(groupsOf(only), ['Sport']);
   assert.deepEqual(only!.reach.flatMap((c) => c.groups), ['Sport']);
+  assert.equal(only!.held, true);
 });
 
 test("a programme still on, on a Dispatcharr catch-up channel, plays live; one that's ended plays from catch-up", async () => {
@@ -264,6 +272,12 @@ test("a programme still on, on a Dispatcharr catch-up channel, plays live; one t
   const addonMeta = channelMetaOf({ id: 'tv:1', name: 'Addon', behaviorHints: { catchupDays: 3 } }, { type: 'tv' })!;
   assert.equal(addonMeta.catchupEndedOnly, undefined);
   assert.equal(caughtUp(addonMeta, now - hour, now, now + hour), true);
+  // Its links carry the XC login, which reaches every channel: a profile held to some groups gets
+  // no catch-up, and an ended programme plays the channel live. A stream addon's catch-up is its own.
+  assert.equal(meta.catchupCarriesLogin, true);
+  assert.equal(caughtUp(meta, now - 2 * hour, now, now - hour, true), false);
+  assert.equal(caughtUp(addonMeta, now - 2 * hour, now, now - hour, true), true);
+  assert.equal(addonMeta.catchupCarriesLogin, undefined);
   // A channel without catch-up never gets the mark.
   assert.equal(channelMetaOf(channelMeta(settings(), { ...archived, catchupDays: 0 }), { type: 'tv' })!.catchupEndedOnly, undefined);
 });

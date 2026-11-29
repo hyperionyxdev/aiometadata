@@ -214,13 +214,13 @@ export async function programmesAround(deps: LiveTvDeps, live: LiveTv, channels:
   return items;
 }
 
-export function programItems(deps: LiveTvDeps, req: any, items: GuideItem[], now: number, opened = false, tag?: GameTag): any[] {
+export function programItems(deps: LiveTvDeps, req: any, items: GuideItem[], now: number, opened = false, tag?: GameTag, held = false): any[] {
   const serverId = deps.serverIdFor(userOf(req));
   const known = new Map<ListedChannel, ChannelParts>();
   return items.map(({ channel, programme }) => {
     let parts = known.get(channel);
     if (!parts) known.set(channel, (parts = channelParts(deps, serverId, channel)));
-    return programItem(deps, serverId, channel, programme, { opened, catchup: caughtUp(channel.meta, programme.start, now, programme.end), parts, game: tag?.(channel, programme) });
+    return programItem(deps, serverId, channel, programme, { opened, catchup: caughtUp(channel.meta, programme.start, now, programme.end, held), parts, game: tag?.(channel, programme) });
   });
 }
 
@@ -237,14 +237,14 @@ async function programmePage(deps: LiveTvDeps, req: any, live: LiveTv, ask: Ask)
   let around = await programmesAround(deps, live, channels, ask, now);
   if (title !== undefined) around = around.filter(({ programme }) => sameTitle(programme.title, title));
   const { items, total } = filterProgrammes(around, ask, now);
-  return deps.itemList(programItems(deps, req, items, now, false, await tagging), total, startIndex);
+  return deps.itemList(programItems(deps, req, items, now, false, await tagging, live.held === true), total, startIndex);
 }
 
 export async function programmeById(deps: LiveTvDeps, req: any, live: LiveTv, descriptor: any): Promise<Answer> {
   if (descriptor?.k !== 'program') return NOT_FOUND;
-  const target = await programmeTarget(deps.addon, live.base, live.reach, descriptor);
+  const target = await programmeTarget(deps.addon, live.base, live.reach, descriptor, { held: live.held === true });
   if (!target?.programme) return NOT_FOUND;
-  const [item] = programItems(deps, req, [{ channel: target.channel, programme: target.programme }], deps.now(), true, await deps.games?.());
+  const [item] = programItems(deps, req, [{ channel: target.channel, programme: target.programme }], deps.now(), true, await deps.games?.(), live.held === true);
   return { status: 200, body: item };
 }
 

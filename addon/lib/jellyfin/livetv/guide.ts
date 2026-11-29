@@ -476,9 +476,17 @@ export function filterProgrammes(items: GuideItem[], ask: Ask, now: number): { i
 
 /**
  * Whether a programme starting then can be played from its start. Given its end, one still on is
- * live where the channel's catch-up holds only ended programmes.
+ * live where the channel's catch-up holds only ended programmes. For a profile held to some groups,
+ * none is where the catch-up links carry the addon's login (which reaches every channel).
  */
-export function caughtUp(meta: Pick<ChannelMeta, 'catchupDays' | 'catchupEndedOnly'>, startMs: number, now: number, endMs?: number): boolean {
+export function caughtUp(
+  meta: Pick<ChannelMeta, 'catchupDays' | 'catchupEndedOnly' | 'catchupCarriesLogin'>,
+  startMs: number,
+  now: number,
+  endMs?: number,
+  held = false
+): boolean {
+  if (held && meta.catchupCarriesLogin) return false;
   if (endMs !== undefined && meta.catchupEndedOnly && endMs > now) return false;
   return meta.catchupDays !== undefined && now - meta.catchupDays * DAY_MS <= startMs && startMs <= now;
 }
@@ -496,14 +504,14 @@ export async function programmeTarget(
   base: string,
   catalogs: LiveCatalog[],
   { t, i, at }: { t: string; i: string; at: number },
-  { playing = false }: { playing?: boolean } = {}
+  { playing = false, held = false }: { playing?: boolean; held?: boolean } = {}
 ): Promise<ProgrammeTarget | null> {
   const placement = await placementFor(addon, base, catalogs, { type: t, id: i });
   if (!placement || placement === GONE) return null;
   const channel: ListedChannel = { meta: placement.meta, number: placement.number };
   const startMs = at * 1000;
   // An id holds its start to the second.
-  if (playing && ![startMs, startMs + 999].some((start) => caughtUp(placement.meta, start, addon.now()))) {
+  if (playing && ![startMs, startMs + 999].some((start) => caughtUp(placement.meta, start, addon.now(), undefined, held))) {
     return { channel, live: true, streamId: placement.meta.id };
   }
   const startingIn = async (fromMs: number): Promise<Programme | undefined> => {
@@ -512,7 +520,7 @@ export async function programmeTarget(
   };
   // One still on at midnight is on the next day's page too.
   const programme = (await startingIn(startMs)) ?? (await startingIn((Math.floor(startMs / DAY_MS) + 1) * DAY_MS));
-  if (programme && caughtUp(placement.meta, programme.start, addon.now(), programme.end)) {
+  if (programme && caughtUp(placement.meta, programme.start, addon.now(), programme.end, held)) {
     return { channel, programme, live: false, streamId: programme.id, runtimeMs: programme.end - programme.start };
   }
   return { channel, programme, live: true, streamId: placement.meta.id };

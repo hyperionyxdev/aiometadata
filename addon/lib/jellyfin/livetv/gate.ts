@@ -25,6 +25,8 @@ export interface LiveTv {
   /** What can be searched, opened and played. */
   reach: LiveCatalog[];
   manifest: Manifest;
+  /** Held to its picked groups: it reaches only the channels in them. */
+  held?: boolean;
 }
 
 export function liveTvEnabled(): boolean {
@@ -60,7 +62,7 @@ function withCatalogs({ base, rated, picked }: Access, manifest: Manifest | null
   if (!picked) return { base, catalogs: all, reach: all, manifest };
   const catalogs = pickedCatalogs(all, picked.groups);
   if (!catalogs.length) return rated || picked.only ? null : { base, catalogs: all, reach: all, manifest };
-  return { base, catalogs, reach: picked.only ? catalogs : all, manifest };
+  return { base, catalogs, reach: picked.only ? catalogs : all, manifest, held: picked.only };
 }
 
 /** Has a manifest held for `liveTvFor`: the stored one, or else the addon's own when it answers soon. */

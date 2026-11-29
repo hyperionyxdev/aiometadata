@@ -78,7 +78,7 @@ import { IMAGE_CSP } from '../posterCache/proxyResponse';
 import { registerStubs } from './stubs';
 import { createAddonReader, hash as addonHash, inTime } from './addonReader';
 import { liveTvEnabled, liveTvFor, liveTvReady, liveTvRecall, type GateDeps } from './livetv/gate';
-import { liveCatalogs, narrowedTo } from './livetv/catalogs';
+import { liveCatalogs } from './livetv/catalogs';
 import { registerLiveTv } from './livetv/routes';
 import { liveAllowed, liveFavourite, liveGroups, liveItem, livePlayback, liveSearch, liveTvViewFor, type HandlerDeps } from './livetv/handlers';
 import { livePrimaryKind, liveTvViewId } from './livetv/items';
@@ -1020,7 +1020,7 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
     // its Live TV opens. A channel that can't be placed in time counts as outside them.
     reachFor: async (req: any) => {
       const live = await liveAllowed(req, liveTv);
-      if (!live || !narrowedTo(live.reach)) return null;
+      if (!live?.held) return null;
       return async (channels) => {
         const placements = await placementsFor(liveTvGate.addon, live.base, live.reach, channels, { waitMs: RECORDING_REACH_WAIT_MS });
         const inReach = new Set<string>();
@@ -2088,13 +2088,16 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
     }
 
     const client = clientFor(req, config);
-    const cacheKey = `${streamCacheKey(req.params.userUUID, profileKey(config), stremioType, stremioId, client)}${cache ? '' : `:${addonHash(base)}`}`;
+    // Dispatcharr's links for a profile held to some Live TV groups carry no XC login: the login
+    // reaches every channel of its user.
+    const withLogin = direct ? !(await liveAllowed(req, liveTv))?.held : true;
+    const cacheKey = `${streamCacheKey(req.params.userUUID, profileKey(config), stremioType, stremioId, client)}${cache ? '' : `:${addonHash(base)}`}${withLogin ? '' : ':plain'}`;
 
     const streams =
       (refresh || !cache ? undefined : recallStreams(cacheKey)) ??
       (await coalesce(cacheKey, async () => {
         const fetched = direct
-          ? await direct.streams(stremioType, stremioId).then(
+          ? await direct.streams(stremioType, stremioId, { withLogin }).then(
               // A live channel comes as HLS to a client that can't open one long MPEG-TS stream.
               (streams) => ({ streams: live ? streams.map((stream: any) => ({ ...stream, url: liveUrlFor(req, stream.url) })) : streams, failure: undefined as string | undefined }),
               (error: any) => {
