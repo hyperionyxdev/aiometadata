@@ -93,7 +93,7 @@ import { dispatcharrFor, dispatcharrLive, keepLineupsIn, type DispatcharrLive } 
 import { DIRECT_BASE, isDirectBase, withDispatcharr } from './dispatcharr/addon';
 import { liveUrlFor } from './dispatcharr/hls';
 import { currentRecorder, mayRecord, registerRecordings, type ChannelRef, type ProgrammeInfo } from './recordings';
-import { recordingSettings } from './recordings/settings';
+import { dispatcharrRecordingsFolder, recordingSettings } from './recordings/settings';
 import type { LocalDeps } from './recordings/local';
 import { profileUserId } from './profiles';
 import { addonFetch, addonFetchMaxBytes, readCappedResponse } from '../../utils/outboundGuard';
@@ -418,6 +418,8 @@ async function resumablePick(req: any, userUUID: string, config: any, type: stri
 const LIVE_MANIFEST_TTL_SECONDS = 7 * 24 * 60 * 60;
 // How long the configuration page waits for Dispatcharr's groups before saying it couldn't read them.
 const LIVE_SOURCES_WAIT_MS = 10 * 1000;
+// How often finished recordings are noted, to stay listed once Dispatcharr's own record goes.
+const KEEP_RECORDINGS_EVERY_MS = 10 * 60 * 1000;
 // A profile id no saved profile has, for what a profile not yet saved would get.
 const NEW_PROFILE = '\u0000new';
 // How long a recordings list waits to place its channels in a held profile's groups.
@@ -1044,6 +1046,20 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
     const jellyfin = { userUUID, token: undefined, authenticated: true, config: null, profileId: profileId || null };
     return { params: { userUUID }, jellyfin, headers: {}, query: {}, body: {}, get: () => undefined, path: '' };
   };
+  // Finished recordings noted every few minutes from the start, whoever is watching, so a game's
+  // stays listed once a sports tool deletes its channel (and Dispatcharr its recordings with it).
+  // Only for Dispatcharr's DVR, with its recordings folder seen here: no recorder is started else.
+  const noteRecordings = () => {
+    try {
+      if (!dispatcharrRecordingsFolder() || recordingSettings(dispatcharrLive() !== null).mode !== 'dispatcharr') return;
+      currentRecorder(dispatcharrLive(), () => localRecordingDeps)?.recorder.keepRecordings?.()
+        .catch((error: any) => logger.debug(`Finished recordings weren't noted: ${error?.message || error}`));
+    } catch (error: any) {
+      logger.debug(`Finished recordings weren't noted: ${error?.message || error}`);
+    }
+  };
+  setTimeout(noteRecordings, 60 * 1000).unref();
+  setInterval(noteRecordings, KEEP_RECORDINGS_EVERY_MS).unref();
   const localRecordingDeps: LocalDeps = {
     streamUrl: async (channel: ChannelRef, owner?: string) => {
       if (!owner) return null;

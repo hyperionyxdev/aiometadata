@@ -83,6 +83,15 @@ export function dispatcharrRecordingsFolder(): string | undefined {
   return readEnv('JELLYFIN_RECORDINGS_DISPATCHARR_DIR');
 }
 
+/**
+ * Whether files in Dispatcharr's recordings folder that nothing lists are listed, by their names
+ * (`JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND=true`). Off by default: the folder holds every
+ * recording Dispatcharr made, those its login here may not see (an adult channel's) included.
+ */
+export function dispatcharrListFound(): boolean {
+  return readEnv('JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND')?.toLowerCase() === 'true';
+}
+
 /** Changes whenever a setting does. */
 export function recordingFingerprint(settings: RecordingSettings): string {
   return JSON.stringify(settings);

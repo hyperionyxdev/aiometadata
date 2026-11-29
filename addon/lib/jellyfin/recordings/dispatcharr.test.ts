@@ -17,6 +17,7 @@ import type { DispatcharrSettings } from '../dispatcharr/settings';
 import { DispatcharrRecorder, interruptedWords, recordedLength, seriesIdOf, stateOf } from './dispatcharr';
 import { recordingNumberOf, registerRecordings, seriesTimerIdOf, slotIdOf, slotNumberOf, timerIdOf } from './jellyfin';
 import { LocalRecorder } from './local';
+import { KeptRecordings, useKeptRecordings } from './kept';
 import { RecordingOwners, recordingOwners, useRecordingOwners } from './owners';
 import { recordingSettings } from './settings';
 import type { ChannelRef, ProgrammeInfo, Recorder } from './types';
@@ -37,6 +38,8 @@ let nextId = 1;
 let nextRuleId = 1;
 let seen: Array<{ method: string; path: string; query: string; body?: any; range?: string }> = [];
 let dvrAccess = true;
+/** Channels a test adds to those always there (a game's). */
+let extraChannels: any[] = [];
 let ownersDir = '';
 const PAD = { pre: 2, post: 10 };
 // Dispatcharr's time zone here; the fake sets a repeating schedule's recordings in UTC only.
@@ -118,7 +121,7 @@ before(async () => {
       const route = `${req.method} ${url.pathname}`;
       const manage = req.method !== 'GET';
       if (/recordings|series-rules|recurring-rules/.test(url.pathname) && manage && !dvrAccess) return json(res, 403, { detail: 'no' });
-      if (route === 'GET /api/channels/channels/') return json(res, 200, channels);
+      if (route === 'GET /api/channels/channels/') return json(res, 200, [...channels, ...extraChannels]);
       if (route === 'GET /api/channels/groups/') return json(res, 200, [{ id: 1, name: 'News' }]);
       if (route === 'GET /api/m3u/accounts/') return json(res, 200, []);
       if (route === 'GET /api/epg/epgdata/') return json(res, 200, [{ id: 3, tvg_id: 'news.example', epg_source: 5 }]);
@@ -229,6 +232,8 @@ beforeEach(() => {
   // Who set each recording, kept in a folder of the test's own.
   ownersDir ||= fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcharr-owners-'));
   useRecordingOwners(new RecordingOwners(path.join(ownersDir, `owners-${Date.now()}-${Math.random()}.json`)));
+  useKeptRecordings(new KeptRecordings(path.join(ownersDir, `kept-${Date.now()}-${Math.random()}.json`)));
+  extraChannels = [];
 });
 
 function settings(): DispatcharrSettings {
@@ -791,4 +796,177 @@ test("a recording's length is from when Dispatcharr began it to when it ended, e
     custom_properties: { started_at: '2026-11-27 17:59:40.123456', ended_at: '2026-11-27 18:00:00.123456' } }), 20);
   assert.equal(recordedLength({ start_time: iso(now), end_time: iso(now + 60 * MIN), custom_properties: {} }), 3600);
   assert.equal(recordedLength({ custom_properties: {} }), undefined);
+});
+
+// ---------- Recordings kept once Dispatcharr's own record of them goes ----------
+
+const gameChannel = { id: 20, uuid: 'uuid-20', name: 'ESP | Liga MX | Monterrey v America | 7:00 PM', channel_number: 4120, channel_group_id: 1, hidden_from_output: false };
+/** A sports tool deleting a channel after its game: Dispatcharr deletes its recordings with it (not their files). */
+const deleteChannel = (id: number) => {
+  extraChannels = extraChannels.filter((c) => c.id !== id);
+  rows = rows.filter((r) => r.channel !== id);
+};
+
+/** Dispatcharr's recordings folder, as this server sees it, for one test; files nothing lists listed where asked. */
+async function withFolder(test: (folder: string) => Promise<void>, listFound = false): Promise<void> {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcharr-recordings-'));
+  const saved = { dir: process.env.JELLYFIN_RECORDINGS_DISPATCHARR_DIR, found: process.env.JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND };
+  process.env.JELLYFIN_RECORDINGS_DISPATCHARR_DIR = folder;
+  if (listFound) process.env.JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND = 'true';
+  else delete process.env.JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND;
+  try {
+    await test(folder);
+  } finally {
+    for (const [name, value] of [['JELLYFIN_RECORDINGS_DISPATCHARR_DIR', saved.dir], ['JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND', saved.found]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/** A file in the folder: of `bytes` (sparse), last changed `ago` ms before now. */
+function put(folder: string, relative: string, bytes: number, ago = 60 * MIN): string {
+  const full = path.join(folder, relative);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, Buffer.from('0123456789'));
+  if (bytes > 10) fs.truncateSync(full, bytes);
+  const at = new Date(now - ago);
+  fs.utimesSync(full, at, at);
+  return full;
+}
+
+const read = async (answer: any): Promise<string> => {
+  let text = '';
+  for await (const chunk of answer.body) text += chunk;
+  return text;
+};
+
+test("a game recorded on a channel deleted after the game stays listed, and plays from Dispatcharr's folder", async () => {
+  await withFolder(async (folder) => {
+    extraChannels = [gameChannel];
+    put(folder, 'Sports/Monterrey v America.mkv', 10);
+    const program = { title: 'Monterrey v America', start_time: iso(now - 140 * MIN), end_time: iso(now - 40 * MIN) };
+    rows.push({ id: 70, channel: 20, start_time: iso(now - 150 * MIN), end_time: iso(now - 30 * MIN),
+      custom_properties: { status: 'completed', file_url: '/api/channels/recordings/70/file/', file_path: '/data/recordings/Sports/Monterrey v America.mkv', program } });
+    // Listed by Dispatcharr: noted as it is.
+    assert.equal((await recorder().list()).find((e) => e.id === 70)?.kept, undefined);
+
+    // Its channel deleted, and Dispatcharr's recording with it: still listed, from what was noted.
+    deleteChannel(20);
+    const r = recorder();
+    const kept = (await r.list()).find((e) => e.id === 70)!;
+    assert.ok(kept, 'still listed');
+    assert.equal(kept.kept, true);
+    assert.equal(kept.channel.name, gameChannel.name);
+    assert.equal(kept.programme?.title, 'Monterrey v America');
+    assert.equal(kept.playable, true);
+    assert.equal(kept.container, 'mkv');
+    // It plays from the folder, with the range asked for.
+    const part = await r.open(70, { range: 'bytes=2-5' });
+    assert.equal(part?.status, 206);
+    assert.equal(part?.headers['content-range'], 'bytes 2-5/10');
+    assert.equal(await read(part), '2345');
+    assert.ok(!seen.some((s) => s.path === '/api/channels/recordings/70/file/'), "not asked of Dispatcharr, which has it no more");
+
+    // Deleted from the apps: not listed again; the file stays (the folder is only read here).
+    await r.remove(70);
+    assert.equal((await recorder().list()).some((e) => e.id === 70), false);
+    assert.ok(fs.existsSync(path.join(folder, 'Sports/Monterrey v America.mkv')));
+  });
+});
+
+test('a file in the folder nothing lists is listed by its name where asked; parts, leftovers, small and fresh files are not', async () => {
+  await withFolder(async (folder) => {
+    put(folder, 'Sports/Liga MX_ Monterrey v America.mkv', 21 * 1024 * 1024);
+    // What ad detection's cutting leaves when it fails.
+    put(folder, 'Sports/segment_000.mkv', 21 * 1024 * 1024);
+    put(folder, 'Sports/Game.cut.mkv', 21 * 1024 * 1024);
+    put(folder, 'Sports/tiny.mkv', 1024);
+    put(folder, 'Sports/still writing.mkv', 21 * 1024 * 1024, MIN);
+    put(folder, 'Sports/notes.txt', 21 * 1024 * 1024);
+    put(folder, 'live/recording-9/index.m3u8', 10);
+    put(folder, 'live/recording-9/seg_00001.ts', 21 * 1024 * 1024);
+    // One Dispatcharr lists is its own, not a found one.
+    put(folder, 'News/Weather.mkv', 21 * 1024 * 1024);
+    rows.push({ id: 60, channel: 7, start_time: iso(now - 90 * MIN), end_time: iso(now - 60 * MIN),
+      custom_properties: { status: 'completed', file_url: '/api/channels/recordings/60/file/', file_path: '/data/recordings/News/Weather.mkv' } });
+    const r = recorder();
+    const listed = await r.list();
+    const found = listed.filter((e) => e.kept);
+    assert.deepEqual(found.map((e) => e.programme?.title), ['Liga MX Monterrey v America']);
+    assert.equal(found[0].playable, true);
+    assert.equal(found[0].container, 'mkv');
+    assert.equal(listed.filter((e) => e.id === 60).length, 1, "Dispatcharr's own isn't listed twice");
+    const whole = await r.open(found[0].id, {});
+    assert.equal(whole?.status, 200);
+    assert.equal(whole?.headers['content-length'], String(21 * 1024 * 1024));
+    whole?.body?.destroy();
+    await r.remove(found[0].id);
+    assert.equal((await recorder().list()).some((e) => e.kept), false, 'deleted from the apps, not listed again');
+  }, true);
+});
+
+test("files nothing lists aren't listed unless asked: the folder holds what this login may not see", async () => {
+  await withFolder(async (folder) => {
+    put(folder, 'Adult/Something.mkv', 21 * 1024 * 1024);
+    assert.equal((await recorder().list()).some((e) => e.kept), false);
+  });
+});
+
+test("a recording deleted from an app isn't listed again when Dispatcharr leaves its file", async () => {
+  await withFolder(async (folder) => {
+    put(folder, 'News/Weather.mkv', 10);
+    rows.push({ id: 61, channel: 7, start_time: iso(now - 90 * MIN), end_time: iso(now - 60 * MIN),
+      custom_properties: { status: 'completed', file_url: '/api/channels/recordings/61/file/', file_path: '/data/recordings/News/Weather.mkv' } });
+    const r = recorder();
+    await r.list();
+    // Dispatcharr deletes the row; its file stays (a delete that failed, a file outside its folder).
+    await r.remove(61);
+    assert.equal(rows.length, 0);
+    assert.equal((await recorder().list()).some((e) => e.id === 61), false);
+  });
+});
+
+test("one kept isn't forgotten while the folder looks empty (a share not mounted just now)", async () => {
+  await withFolder(async (folder) => {
+    extraChannels = [gameChannel];
+    const full = put(folder, 'Sports/Monterrey v America.mkv', 10);
+    rows.push({ id: 72, channel: 20, start_time: iso(now - 150 * MIN), end_time: iso(now - 30 * MIN),
+      custom_properties: { status: 'completed', file_path: '/data/recordings/Sports/Monterrey v America.mkv' } });
+    await recorder().list();
+    deleteChannel(20);
+    // The share gone: an empty folder.
+    const away = path.join(ownersDir, `away-${Date.now()}.mkv`);
+    fs.renameSync(full, away);
+    fs.rmSync(path.join(folder, 'Sports'), { recursive: true, force: true });
+    assert.equal((await recorder().list()).some((e) => e.id === 72), false);
+    // Back: listed again, as it was kept.
+    fs.mkdirSync(path.join(folder, 'Sports'));
+    fs.renameSync(away, full);
+    assert.equal((await recorder().list()).find((e) => e.id === 72)?.channel.name, gameChannel.name);
+  });
+});
+
+test('a damaged entry in what was kept is passed over, and the rest still list', async () => {
+  await withFolder(async (folder) => {
+    put(folder, 'Sports/Kept.mkv', 10);
+    const file = path.join(ownersDir, `kept-bad-${Date.now()}.json`);
+    fs.writeFileSync(file, JSON.stringify({ recordings: {
+      'dispatcharr:90': { id: 90, file: 42 },
+      'dispatcharr:91': { id: 91, file: '/data/recordings/Sports/Kept.mkv', start: now - 60 * MIN, end: now - 30 * MIN, channel: { type: 'tv', id: 'dispatcharr:20', name: 'Gone' } },
+    }, hidden: [] }));
+    useKeptRecordings(new KeptRecordings(file));
+    const listed = await recorder().list();
+    assert.deepEqual(listed.filter((e) => e.kept).map((e) => e.id), [91]);
+  });
+});
+
+test("without the recordings folder seen here, one whose row is gone isn't listed", async () => {
+  extraChannels = [gameChannel];
+  rows.push({ id: 71, channel: 20, start_time: iso(now - 150 * MIN), end_time: iso(now - 30 * MIN),
+    custom_properties: { status: 'completed', file_path: '/data/recordings/Sports/Other.mkv' } });
+  await recorder().list();
+  deleteChannel(20);
+  assert.equal((await recorder().list()).some((e) => e.id === 71), false);
 });

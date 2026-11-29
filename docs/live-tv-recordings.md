@@ -48,6 +48,41 @@ A recording uses one of the provider's connections while it runs, as watching do
 channel already being watched shares that one. Dispatcharr turns no recording down for overlapping
 others: one with no free connection ends as interrupted ("The channel couldn't be played").
 
+## Recordings kept once their channel is deleted
+
+A sports tool such as Teamarr makes a channel for each game and deletes it after the game, and
+Dispatcharr deletes a channel's recordings with it (a recording belongs to its channel, and its
+API changes no recording that has ended): the game is gone from Dispatcharr, and from here. Its
+file stays in Dispatcharr's recordings folder, listed nowhere.
+
+Where this server sees that folder (`JELLYFIN_RECORDINGS_DISPATCHARR_DIR`, mounted read-only, as
+for skipping ads below), such recordings stay listed and play from their file:
+
+- Each finished recording is noted as it's listed (its title, channel, times, file and state), and
+  every ten minutes from a minute after the server's start whoever is watching, in
+  `addon/data/recordings-kept.json`. Once Dispatcharr lists it no more, it's listed from that,
+  under its channel as it was, while its file is in the folder. The folder is looked at in the
+  background, at most once a minute.
+- A kept one whose file is gone from the folder is forgotten after a day; not while the folder looks
+  empty (a share not mounted just now).
+- Deleted from an app, it's no longer listed; its file stays in Dispatcharr's folder, which this
+  server only reads, to delete there. A recording Dispatcharr still lists is deleted there as
+  before, and isn't listed again should Dispatcharr leave its file.
+
+With `JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND=true`, a video file in the folder that nothing
+lists (one whose channel went before it was noted) is listed too, by its file's name: at least
+20 MB, unchanged for a quarter of an hour, not a part of a recording under way nor what ad
+detection's cutting left behind. Its length is read from the file as it plays. Off by default: the
+folder holds every recording Dispatcharr made, those its login here may not see (an adult channel's,
+for one) included, and listed so, they'd show for everyone not held to Live TV groups.
+
+Nothing in Dispatcharr is changed. Without the folder, a recording on a deleted channel is gone. A
+channel deleted while its recording is still under way (its padding, a game running long) takes it
+with it: Dispatcharr stops it and keeps nothing. With Teamarr, give Delete Timing "After event +
+buffer" a post-event buffer of a few hours, more than the padding and the time Dispatcharr takes to
+finish the file. A profile held to its Live TV groups doesn't see a recording whose channel was
+deleted, nor one found by its file's name.
+
 ## Recordings set by hand, and repeating ones
 
 A window set by hand (`POST /LiveTv/Timers` with `ChannelId`, `StartDate` and `EndDate`, no

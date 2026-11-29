@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 // Copyright (C) 2026 cedya77 and AIOMetadata contributors, see NOTICE
 import { createHash } from 'crypto';
+import fs from 'fs';
+import fsp from 'fs/promises';
 import path from 'path';
 import consola from 'consola';
 import { Readable } from 'stream';
 import type { DispatcharrLive } from '../dispatcharr';
+import { inTime } from '../addonReader';
 import { DispatcharrError } from '../dispatcharr/client';
 import { CHANNEL_TYPE, ID_PREFIX, type DispatcharrChannel, type Lineup } from '../dispatcharr/lineup';
 import {
@@ -22,8 +25,10 @@ import {
   type SlotEntry,
 } from './types';
 import { believable, readAdMarks, type AdBreak } from './adMarks';
+import { keptRecordings, type KeptRecording } from './kept';
+import { byteRange } from './local';
 import { dayText, isTimeZone, lastOf, nextOf, readRepeat, repeatRuleOf, timeText } from './repeats';
-import { dispatcharrRecordingsFolder } from './settings';
+import { dispatcharrListFound, dispatcharrRecordingsFolder } from './settings';
 
 const logger = consola.withTag('JellyfinRecordings');
 
@@ -31,6 +36,29 @@ const logger = consola.withTag('JellyfinRecordings');
 // list for its rows, often together.
 const LIST_MS = 5 * 1000;
 const PADDING_MS = 5 * 60 * 1000;
+// How long a look through the recordings folder is kept, and how long a list waits for the first.
+const FOLDER_LOOK_MS = 60 * 1000;
+const FIRST_LOOK_MS = 3 * 1000;
+// A kept recording whose file is missing from the folder is forgotten only after this long.
+const KEPT_MISSING_MS = 24 * 60 * 60 * 1000;
+// A file found there is taken as a recording only once it's this big, and unchanged this long.
+const FOUND_MIN_BYTES = 20 * 1024 * 1024;
+const FOUND_SETTLED_MS = 15 * 60 * 1000;
+// The most names a look through the folder reads.
+const FOUND_MAX_ENTRIES = 20000;
+const VIDEO = /\.(mkv|mp4|m4v|ts)$/i;
+// Parts of a recording under way, and what ad detection's cutting leaves behind: no recordings.
+const NOT_RECORDINGS = /^(seg_\d+\.ts|segment_\d+\.mkv)$|\.cut\.mkv$/i;
+// A file found in the folder gets an id of its own, far past any the recorder gives.
+const FOUND_ID_BASE = 2 ** 40;
+
+/** What the recordings folder adds to the list, and each one's file by its id. */
+interface FolderLook {
+  at: number;
+  folder: string;
+  entries: RecordingEntry[];
+  files: Map<number, string>;
+}
 // Media answers passed on to the player as Dispatcharr gives them.
 const MEDIA_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition', 'last-modified', 'etag'];
 const PART = /^[A-Za-z0-9_.-]{1,80}$/;
@@ -109,6 +137,10 @@ export function stateOf(row: any, now: number): RecordingState {
 export class DispatcharrRecorder implements Recorder {
   readonly kind = 'dispatcharr' as const;
   private rows: { at: number; rows: any[] } | null = null;
+  /** The recordings folder's last look, and one under way; kept ones missing from it, since when. */
+  private folder: FolderLook | null = null;
+  private looking: Promise<void> | null = null;
+  private readonly misses = new Map<number, number>();
   private rowsLoading: Promise<any[]> | null = null;
   private dvr: { at: number; pre: number; post: number; zone: string; known: boolean } | null = null;
   private ruleRows: { at: number; rules: any[] } | null = null;
@@ -235,10 +267,175 @@ export class DispatcharrRecorder implements Recorder {
 
   async list(): Promise<RecordingEntry[]> {
     const [rows, lineup, rules] = await Promise.all([this.readRows(), this.live.lineup(), this.rules().catch(() => [])]);
-    return rows
+    const entries = rows
       .map((row) => this.entryOf(row, lineup, rules))
-      .filter((entry): entry is RecordingEntry => entry !== null)
-      .sort((a, b) => a.start - b.start || a.id - b.id);
+      .filter((entry): entry is RecordingEntry => entry !== null);
+    // Where this server sees Dispatcharr's recordings folder, a finished one stays listed once
+    // Dispatcharr's own record of it is gone (its channel deleted, and its recordings with it).
+    const folder = dispatcharrRecordingsFolder();
+    if (folder) {
+      this.noteFinished(rows, entries);
+      entries.push(...(await this.folderLook(rows, folder)).entries);
+    }
+    return entries.sort((a, b) => a.start - b.start || a.id - b.id);
+  }
+
+  /** Finished recordings noted as they're listed now (a look through the list does it). */
+  async keepRecordings(): Promise<void> {
+    if (dispatcharrRecordingsFolder()) await this.list();
+  }
+
+  /** Each finished recording kept as it's listed now, with its file's place, should its row go. */
+  private noteFinished(rows: any[], entries: RecordingEntry[]): void {
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    const noted: KeptRecording[] = [];
+    for (const row of rows) {
+      const entry = byId.get(numberOf(row?.id) ?? -1);
+      const props = row?.custom_properties && typeof row.custom_properties === 'object' ? row.custom_properties : {};
+      const file = textOf(props.file_path);
+      if (!entry || !file || entry.state === 'scheduled' || entry.state === 'recording') continue;
+      const detected = props.comskip && typeof props.comskip === 'object' ? props.comskip : null;
+      const list = path.posix.basename(textOf(detected?.edl));
+      const edl = detected?.status === 'completed' && detected.mode === 'mark' && list ? path.posix.join(path.posix.dirname(file), list) : undefined;
+      const length = recordedLength(row);
+      noted.push({
+        id: entry.id,
+        channel: entry.channel,
+        ...(entry.programme ? { programme: entry.programme } : {}),
+        start: entry.start,
+        end: entry.end,
+        file,
+        ...(edl ? { edl } : {}),
+        ...(length !== undefined ? { length } : {}),
+        state: entry.state,
+        ...(entry.error ? { error: entry.error } : {}),
+        ...(entry.seriesId !== undefined ? { seriesId: entry.seriesId } : {}),
+        ...(entry.slotId !== undefined ? { slotId: entry.slotId } : {}),
+      });
+    }
+    keptRecordings().setAll(this.kind, noted);
+  }
+
+  /**
+   * What the recordings folder adds to the list: those kept whose row is gone, while their file is
+   * there, and (where asked) files nothing lists. Looked at in the background at most once a
+   * minute, off the request: the folder may be on a network share. Before its first look has an
+   * answer, a list waits a moment for it, then goes without.
+   */
+  private async folderLook(rows: any[], folder: string): Promise<FolderLook> {
+    const look = this.folder;
+    const fresh = look && look.folder === folder && this.now() - look.at < FOLDER_LOOK_MS;
+    if (!fresh) this.looking ??= this.lookThrough(rows, folder).finally(() => (this.looking = null));
+    if (look && look.folder === folder) return look;
+    return (await inTime(this.looking ?? Promise.resolve(undefined), FIRST_LOOK_MS)) ?? this.folder ?? { at: 0, folder, entries: [], files: new Map() };
+  }
+
+  private async lookThrough(rows: any[], folder: string): Promise<void> {
+    const store = keptRecordings();
+    const hidden = store.hidden();
+    const root = await realFolder(folder);
+    const entries: RecordingEntry[] = [];
+    const files = new Map<number, string>();
+    if (!root) {
+      this.folder = { at: this.now(), folder, entries, files };
+      return;
+    }
+    const listed = new Set(rows.map((row) => numberOf(row?.id)));
+    const known = new Set<string>();
+    for (const row of rows) {
+      const file = textOf(row?.custom_properties?.file_path);
+      const full = file ? await findInside(root, file) : null;
+      if (full) known.add(full);
+    }
+    const empty = (await fsp.readdir(root).catch(() => [] as string[])).length === 0;
+    for (const kept of store.all(this.kind)) {
+      const full = await findInside(root, kept.file);
+      if (full) known.add(full);
+      if (listed.has(kept.id)) continue;
+      if (!full) {
+        // Its file gone from the folder (deleted there): forgotten once it's been gone a day, and
+        // never while the folder looks empty (a share not mounted just now).
+        const since = this.misses.get(kept.id) ?? this.now();
+        this.misses.set(kept.id, since);
+        if (!empty && this.now() - since > KEPT_MISSING_MS) {
+          store.forget(this.kind, kept.id);
+          this.misses.delete(kept.id);
+        }
+        continue;
+      }
+      this.misses.delete(kept.id);
+      const stat = await fsp.stat(full).catch(() => null);
+      if (!stat || hidden.has(signatureOf(root, full, stat))) continue;
+      entries.push(keptEntry(kept, full, stat.size));
+      files.set(kept.id, full);
+    }
+    if (dispatcharrListFound()) {
+      for (const [id, found] of await this.foundIn(root, known, hidden)) {
+        entries.push(found.entry);
+        files.set(id, found.full);
+      }
+    }
+    this.folder = { at: this.now(), folder, entries, files };
+  }
+
+  /**
+   * Video files of the folder nothing lists, named after the file: big enough, unchanged for a
+   * while, and not a part of a recording under way or left by ad detection's cutting.
+   */
+  private async foundIn(root: string, known: Set<string>, hidden: Set<string>): Promise<Map<number, { full: string; entry: RecordingEntry }>> {
+    const found = new Map<number, { full: string; entry: RecordingEntry }>();
+    let looked = 0;
+    const visit = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 6 || looked > FOUND_MAX_ENTRIES) return;
+      const names = await fsp.readdir(dir, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+      looked += names.length;
+      // A recording under way is a playlist and its parts: none of them is a recording yet.
+      if (names.some((d) => d.isFile() && d.name.endsWith('.m3u8'))) return;
+      for (const d of names) {
+        if (d.name.startsWith('.')) continue;
+        const full = path.join(dir, d.name);
+        if (d.isDirectory()) {
+          await visit(full, depth + 1);
+          continue;
+        }
+        if (!d.isFile() || !VIDEO.test(d.name) || NOT_RECORDINGS.test(d.name) || known.has(full)) continue;
+        const stat = await fsp.stat(full).catch(() => null);
+        if (!stat || stat.size < FOUND_MIN_BYTES || this.now() - stat.mtimeMs < FOUND_SETTLED_MS) continue;
+        if (hidden.has(signatureOf(root, full, stat))) continue;
+        const relative = path.relative(root, full);
+        const id = FOUND_ID_BASE + parseInt(createHash('sha1').update(relative).digest('hex').slice(0, 9), 16);
+        const title = path.basename(full).replace(VIDEO, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Recording';
+        // Its length isn't known from the file's dates (a remux's file is made as it ends): the
+        // player reads it from the file.
+        const at = stat.mtimeMs;
+        found.set(id, {
+          full,
+          entry: {
+            id,
+            channel: { type: CHANNEL_TYPE, id: `${ID_PREFIX}0`, name: 'Recordings folder' },
+            programme: { title, start: at, end: at },
+            start: at,
+            end: at,
+            state: 'completed',
+            playable: true,
+            size: stat.size,
+            container: path.extname(full).slice(1).toLowerCase(),
+            kept: true,
+          },
+        });
+      }
+    };
+    await visit(root, 0);
+    return found;
+  }
+
+  /** A recording's file in the recordings folder, where it plays from there: its row gone. */
+  private async localFileOf(id: number): Promise<string | null> {
+    const folder = dispatcharrRecordingsFolder();
+    if (!folder) return null;
+    const rows = await this.readRows();
+    if (rows.some((row) => numberOf(row?.id) === id)) return null;
+    return (await this.folderLook(rows, folder)).files.get(id) ?? null;
   }
 
   async get(id: number): Promise<RecordingEntry | null> {
@@ -357,9 +554,35 @@ export class DispatcharrRecorder implements Recorder {
   async remove(id: number): Promise<void> {
     const entry = await this.get(id);
     if (!entry) throw new RecorderError('No such recording', 404);
+    const folder = dispatcharrRecordingsFolder();
+    if (entry.kept) {
+      // Listed from the recordings folder, which this server only reads: not listed again. The
+      // file stays in Dispatcharr's folder, to delete there.
+      const full = await this.localFileOf(id);
+      await this.hideFile(folder, full);
+      keptRecordings().forget(this.kind, id);
+      this.folder = null;
+      return;
+    }
+    // Dispatcharr deletes its file after the recording, and may not (a file outside its folder, a
+    // failed delete): its file isn't listed again, should it stay.
+    const row = (await this.readRows()).find((r) => numberOf(r?.id) === id);
+    const file = textOf(row?.custom_properties?.file_path);
+    const root = folder ? await realFolder(folder) : null;
+    const full = root && file ? await findInside(root, file) : null;
     // Dispatcharr's own Delete: the recording and its files.
     const answer = await this.change(`/api/channels/recordings/${id}/`, 'DELETE');
     if (answer.status >= 300 && answer.status !== 404) throw new RecorderError(`Dispatcharr didn't delete the recording: ${reasonOf(answer.text)}`, 502);
+    await this.hideFile(folder, full);
+    keptRecordings().forget(this.kind, id);
+    this.folder = null;
+  }
+
+  /** A file of the recordings folder not to list again, by where it is and what it is. */
+  private async hideFile(folder: string | undefined, full: string | null): Promise<void> {
+    const root = folder ? await realFolder(folder) : null;
+    const stat = root && full ? await fsp.stat(full).catch(() => null) : null;
+    if (root && full && stat) keptRecordings().hide(signatureOf(root, full, stat));
   }
 
   private seriesOf(rule: any, lineup: Lineup): SeriesEntry | null {
@@ -500,6 +723,9 @@ export class DispatcharrRecorder implements Recorder {
     const folder = dispatcharrRecordingsFolder();
     if (!folder) return [];
     const row = (await this.readRows()).find((r) => numberOf(r?.id) === id);
+    // One kept once its row went: its edit list, as it was noted.
+    const kept = row ? undefined : keptRecordings().get(this.kind, id);
+    if (kept) return kept.edl ? believable(readAdMarks(folder, kept.edl) ?? [], kept.length ?? (kept.end - kept.start) / 1000) : [];
     const props = row?.custom_properties && typeof row.custom_properties === 'object' ? row.custom_properties : {};
     const detected = props.comskip && typeof props.comskip === 'object' ? props.comskip : null;
     const file = textOf(props.file_path);
@@ -510,6 +736,8 @@ export class DispatcharrRecorder implements Recorder {
 
   async open(id: number, { range, path }: { range?: string; path?: string }): Promise<MediaAnswer | null> {
     if (path !== undefined) return this.openPart(id, path);
+    const local = await this.localFileOf(id);
+    if (local) return fileAnswer(local, range);
     const res = await this.live.client.open(`/api/channels/recordings/${id}/file/`, range ? { range } : {});
     const status = res.statusCode ?? 502;
     // Still recording: Dispatcharr points at the playlist that plays it as it grows.
@@ -617,4 +845,83 @@ function reasonOf(text: string): string {
   const data = parseJson(text);
   const said = data?.error ?? data?.detail ?? (data && typeof data === 'object' ? Object.values(data).flat().find((v) => typeof v === 'string') : undefined);
   return typeof said === 'string' && said.trim() ? said.trim().slice(0, 200) : 'no reason given';
+}
+
+/** A kept recording as it's listed again, playing from its file. */
+function keptEntry(kept: KeptRecording, full: string, size: number): RecordingEntry {
+  return {
+    id: kept.id,
+    channel: kept.channel,
+    ...(kept.programme ? { programme: kept.programme } : {}),
+    start: kept.start,
+    end: kept.end,
+    state: kept.state === 'stopped' || kept.state === 'interrupted' ? kept.state : 'completed',
+    playable: true,
+    size,
+    ...(kept.error ? { error: kept.error } : {}),
+    ...(kept.seriesId !== undefined ? { seriesId: kept.seriesId } : {}),
+    ...(kept.slotId !== undefined ? { slotId: kept.slotId } : {}),
+    container: path.extname(full).slice(1).toLowerCase(),
+    kept: true,
+  };
+}
+
+/** The recordings folder, by its real path; null where it can't be read. */
+async function realFolder(folder: string): Promise<string | null> {
+  try {
+    const real = await fsp.realpath(folder);
+    return (await fsp.stat(real)).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A file the recorder names by its own path, found inside the folder: the longest end of the path
+ * that's there, by its real path (one that leads out of the folder, through a link, isn't).
+ */
+async function findInside(root: string, recorderPath: string): Promise<string | null> {
+  const parts = recorderPath.split(/[\\/]+/).filter(Boolean);
+  if (!parts.length || parts.some((part) => part === '..' || part === '.')) return null;
+  for (let i = 0; i < parts.length; i++) {
+    const candidate = path.join(root, ...parts.slice(i));
+    try {
+      const real = await fsp.realpath(candidate);
+      if (real.startsWith(root + path.sep) && (await fsp.stat(real)).isFile()) return real;
+    } catch {
+      // not here; a shorter end of the path next
+    }
+  }
+  return null;
+}
+
+/** A file as it's hidden: where it is in the folder, its size and when it last changed. */
+function signatureOf(root: string, full: string, stat: fs.Stats): string {
+  return `${path.relative(root, full)}|${stat.size}|${Math.round(stat.mtimeMs)}`;
+}
+
+/** A file of the recordings folder as an answer, with the range a player asks for. */
+function fileAnswer(full: string, header: string | undefined): MediaAnswer | null {
+  let size: number;
+  try {
+    const stat = fs.statSync(full);
+    if (!stat.isFile()) return null;
+    size = stat.size;
+  } catch {
+    return null;
+  }
+  const ext = path.extname(full).toLowerCase();
+  const type = ext === '.mkv' ? 'video/x-matroska' : ext === '.mp4' || ext === '.m4v' ? 'video/mp4' : 'video/mp2t';
+  const headers: Record<string, string> = { 'content-type': type, 'accept-ranges': 'bytes' };
+  const range = byteRange(header, size);
+  if (range === 'unsatisfiable') return { status: 416, headers: { ...headers, 'content-range': `bytes */${size}` } };
+  if (!range) {
+    const body = size ? fs.createReadStream(full, { start: 0, end: size - 1 }) : Readable.from([]);
+    return { status: 200, headers: { ...headers, 'content-length': String(size) }, body };
+  }
+  return {
+    status: 206,
+    headers: { ...headers, 'content-length': String(range.end - range.start + 1), 'content-range': `bytes ${range.start}-${range.end}/${size}` },
+    body: fs.createReadStream(full, { start: range.start, end: range.end }),
+  };
 }

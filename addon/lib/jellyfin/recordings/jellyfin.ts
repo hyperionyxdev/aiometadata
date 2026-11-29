@@ -413,7 +413,7 @@ function recordingDto(deps: RecordingRouteDeps, req: any, recorder: Recorder, en
 /** The recording as a version to play: read through this server, from its start, with seeking. */
 function mediaSourceOf(recorder: Recorder, entry: RecordingEntry): any {
   const id = timerIdOf(entry.id);
-  const container = recorder.kind === 'dispatcharr' && entry.state !== 'recording' ? 'mkv' : 'ts';
+  const container = entry.container ?? (recorder.kind === 'dispatcharr' && entry.state !== 'recording' ? 'mkv' : 'ts');
   return {
     Protocol: 'File',
     Id: id,

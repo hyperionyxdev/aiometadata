@@ -55,6 +55,13 @@ export interface RecordingEntry {
   slotId?: number;
   /** There is something to play: finished, or begun and playable as it records. */
   playable: boolean;
+  /** Its file's kind ("mkv", "ts"), where it's known from the file itself. */
+  container?: string;
+  /**
+   * Listed from what was kept of it, or found in the recordings folder: the recorder lists it no
+   * more (its channel deleted, and it with it), and its file plays from the folder.
+   */
+  kept?: boolean;
   /** Bytes recorded so far, where known. */
   size?: number;
   /** Why it was cut short, in plain words, for an interrupted one. */
@@ -187,6 +194,8 @@ export interface Recorder {
   open(id: number, options: { range?: string; path?: string }): Promise<MediaAnswer | null>;
   /** Stops anything running (timers, captures) on shutdown or when the settings change. */
   close(): Promise<void>;
+  /** Finished recordings noted, to stay listed once the recorder's own record of them goes, where it keeps them. */
+  keepRecordings?(): Promise<void>;
   /** The ad breaks marked in a finished recording, where the recorder marks them; none otherwise. */
   adBreaks?(id: number): Promise<AdBreak[]>;
   /** Repeating schedules, where the recorder makes them (Dispatcharr's DVR): those it has. */
