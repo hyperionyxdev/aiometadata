@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 // Copyright (C) 2026 cedya77 and AIOMetadata contributors, see NOTICE
-import { liveTvReady, type GateDeps } from '../livetv/gate';
+import { hash } from '../addonReader';
+import { catalogKey } from '../livetv/catalogs';
+import { liveTvReady, type GateDeps, type LiveTv } from '../livetv/gate';
 import { programmesFor } from '../livetv/guide';
 import { listChannels, type ListedChannel } from '../livetv/lineup';
 import type { Programme } from '../livetv/programmes';
@@ -21,10 +23,17 @@ export async function programmesInParts(read: (metas: ListedChannel['meta'][]) =
   return all;
 }
 
+/**
+ * Which guide a Live TV is: its source and its catalogs with the groups they're held to, so people
+ * held to other groups (a child with groups picked, say) never share one's games and channels. The
+ * source as a hash, never its address, which can carry a login.
+ */
+export const guideKeyOf = (live: Pick<LiveTv, 'base' | 'catalogs'>): string => [hash(live.base), ...live.catalogs.map(catalogKey)].join('|');
+
 /** Which guide a configuration's Live TV is: configurations with the same one share a key. Null without Live TV. */
 export async function sportsGuideKey(gate: GateDeps, config: any): Promise<string | null> {
   const live = await liveTvReady(gate, config);
-  return live ? [live.base, ...live.catalogs.map((catalog) => `${catalog.type}/${catalog.id}`)].join('|') : null;
+  return live ? guideKeyOf(live) : null;
 }
 
 /** The sports check over a configuration's own Live TV; null where it has none. */
@@ -36,5 +45,5 @@ export async function checkSportsFor(gate: GateDeps, config: any, now = Date.now
     // The check reads a share of the channels at a time itself.
     programmes: (channels, from, to) => programmesFor(gate.addon, live.base, live.reach, channels.map((channel) => channel.meta), from, to),
   }, scoreboard, now);
-  return { guide: [live.base, ...live.catalogs.map((catalog) => `${catalog.type}/${catalog.id}`)].join('|'), ...check };
+  return { guide: guideKeyOf(live), ...check };
 }

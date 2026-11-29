@@ -318,3 +318,15 @@ test("the source mark follows Dispatcharr's settings, and a stream addon's is as
   const base = 'https://addon.example/abc';
   assert.equal(sourceMark({ base, catalogs: [catalog], manifest: { version: '1.2.3' } }), sourceMark({ base, catalogs: [catalog] }));
 });
+
+test("a games list is kept for the groups a person is held to, and names no addon's address", async () => {
+  const { guideKeyOf } = await import('../sports/live');
+  const catalog = { type: 'tv', id: 'dispatcharr', name: 'D', guide: true, skip: false, search: true, ids: true, groups: ['News', 'Sport'] };
+  const all = guideKeyOf({ base: DIRECT_BASE, catalogs: [catalog] });
+  const news = guideKeyOf({ base: DIRECT_BASE, catalogs: [{ ...catalog, groups: ['News'], genre: 'News' }] });
+  const sport = guideKeyOf({ base: DIRECT_BASE, catalogs: [{ ...catalog, groups: ['Sport'], genre: 'Sport' }] });
+  assert.notEqual(all, news);
+  assert.notEqual(news, sport);
+  const viaAddon = guideKeyOf({ base: 'https://addon.example/secret-login', catalogs: [{ ...catalog, id: 'abc.xtream' }] });
+  assert.ok(!viaAddon.includes('secret') && !viaAddon.includes('addon.example'));
+});

@@ -14,6 +14,7 @@ import { scoreboard as sharedBoard, type Scoreboard } from './espn';
 import { GameFinder, gameInfo, ranked } from './guide';
 import { leagueByKey } from './leagues';
 import { gameChannels } from './channels';
+import { guideKeyOf } from './live';
 import { sportsLeagues, sportsOn } from './settings';
 
 const logger = consola.withTag('JellyfinSports');
@@ -100,13 +101,14 @@ export async function gamesList(deps: LiveTvDeps, req: any, config: any, board: 
   const asked = String(ask('League') ?? '').trim().toLowerCase();
   const leagues = asked ? sportsLeagues().filter((league) => league.key === asked) : sportsLeagues();
   const serverId = deps.serverIdFor(req.jellyfin?.userUUID ?? req.params?.userUUID);
-  const key = [serverId, live.base, live.catalogs.map((c) => `${c.type}/${c.id}`).join(','), Math.floor(from / 60000), Math.floor(to / 60000), leagues.map((l) => l.key).join(',')].join('|');
+  const key = [serverId, guideKeyOf(live), Math.floor(from / 60000), Math.floor(to / 60000), leagues.map((l) => l.key).join(',')].join('|');
   const kept = lists.get(key);
   if (kept) return kept;
 
   // Which channel shows which game is read in the background and kept (channels.ts); the games and
   // their scores are read fresh.
-  const guideKey = [live.base, ...live.catalogs.map((c) => `${c.type}/${c.id}`)].join('|');
+  // Held to the groups this person is held to: another's games list never answers for them.
+  const guideKey = guideKeyOf(live);
   const [read, found] = await Promise.all([
     board.games(from, to, leagues),
     gameChannels(guideKey, {
