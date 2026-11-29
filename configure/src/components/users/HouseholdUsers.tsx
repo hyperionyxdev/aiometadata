@@ -176,6 +176,8 @@ interface Person {
   addonUrl: string;
   /** Where the server reads this person's Live TV itself (Dispatcharr), its groups as the server read them. */
   liveSource?: LiveTvServerSource;
+  /** The server hasn't said yet where people's Live TV comes from. */
+  liveSourcePending?: boolean;
   watchedPoint?: WatchedPoint;
   /** Why the watched point can't be set yet, while it can't. */
   watchedNote?: string;
@@ -373,7 +375,7 @@ function tagSummary(mode: TagMode, shown: string[], hidden: string[]): string {
 }
 
 function PersonDetail({ person, allTags, hasPmdb, mainSkipSource, showHandoff, jellyfin, liveTv, configRated, stremioOn }: PersonDetailProps) {
-  const { name, avatar, main, user, addonUrl, liveSource, catalogCount, trackerOptions, watchlistOptions, watchedPoint, watchedNote, onChange, onRemove, onForget, accountsEditor } = person;
+  const { name, avatar, main, user, addonUrl, liveSource, liveSourcePending, catalogCount, trackerOptions, watchlistOptions, watchedPoint, watchedNote, onChange, onRemove, onForget, accountsEditor } = person;
   const chosen = user.tags ?? [];
   const hidden = user.hiddenTags ?? [];
   const toggleTag = (tag: string) =>
@@ -647,6 +649,7 @@ function PersonDetail({ person, allTags, hasPmdb, mainSkipSource, showHandoff, j
                 main={main}
                 addonUrl={addonUrl}
                 server={liveSource}
+                serverPending={liveSourcePending}
                 rated={configRated || caps.length > 0}
                 value={user.liveTv}
                 onChange={(next) => onChange({ liveTv: next })}
@@ -989,6 +992,7 @@ export function HouseholdUsers() {
     },
     addonUrl: config.jellyfinStreamUrl ?? '',
     liveSource: liveSources?.[''],
+    liveSourcePending: liveSources === null,
     catalogCount: catalogCountFor(config.jellyfinUserTags ?? [], config.jellyfinUserHiddenTags ?? []),
     trackerOptions: resumeSourceOptions,
     watchlistOptions,
@@ -1020,6 +1024,7 @@ export function HouseholdUsers() {
       user,
       addonUrl: user.streamUrl?.trim() || config.jellyfinStreamUrl || '',
       liveSource: liveSources?.[user.id],
+      liveSourcePending: liveSources === null,
       catalogCount: catalogCountFor(user.tags, user.hiddenTags),
       trackerOptions: holder ? trackerOptionsFor(user) : resumeSourceOptions,
       watchlistOptions: holder ? watchlistOptionsFor(user) : watchlistOptions,

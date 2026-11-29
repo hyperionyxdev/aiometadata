@@ -32,7 +32,7 @@ export interface LiveTvServerSource {
 const CHECK_DELAY_MS = 600;
 const CHECK_STALE_MS = 5 * 60_000;
 
-export function LiveTvGroups({ id, name, main, addonUrl, server, rated, value, onChange, row }: {
+export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, rated, value, onChange, row }: {
   id: string;
   name: string;
   main?: boolean;
@@ -40,6 +40,8 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, rated, value, o
   addonUrl: string;
   /** Where the server reads this person's Live TV itself: its groups, read there, not from the browser. */
   server?: LiveTvServerSource;
+  /** The server hasn't said yet where this person's Live TV comes from (still asking, or couldn't). */
+  serverPending?: boolean;
   /** Whether this person is held to a content rating. */
   rated: boolean;
   value?: LiveTvPick;
@@ -77,6 +79,18 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, rated, value, o
 
   const unreadable = server ? server.groups === null : !readable || (check !== undefined && !check.ok);
   const none = server ? server.groups !== null && !groups.length : check?.ok && !groups.length;
+  // Groups picked from a source only the server reads (Dispatcharr), while the server hasn't said yet
+  // which it has: said so, never offered to clear. Taken for another source's, a child's pick was
+  // one Clear from no Live TV.
+  if (!server && serverPending && value && manifestUrlOf(value.addon) === null) {
+    return (
+      <>
+        {row('Live TV groups', `The Dispatcharr channel groups ${main ? 'you get' : `${name || 'this person'} gets`} in Live TV.`, null, (
+          <p className="text-xs text-muted-foreground">{value.groups.length} picked. Asking the server for Dispatcharr's groups; if this stays, reload the page.</p>
+        ))}
+      </>
+    );
+  }
   // Nothing to pick and nothing picked: hidden, as upstream, except for someone with a content
   // rating, for whom none picked is no Live TV: said, so there's a way to tell why.
   if (!groups.length && !value && !(rated && (unreadable || none))) return null;
