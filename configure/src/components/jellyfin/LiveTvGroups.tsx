@@ -40,8 +40,8 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
   addonUrl: string;
   /** Where the server reads this person's Live TV itself: its groups, read there, not from the browser. */
   server?: LiveTvServerSource;
-  /** The server hasn't said yet where this person's Live TV comes from (still asking, or couldn't). */
-  serverPending?: boolean;
+  /** The server hasn't said yet where this person's Live TV comes from: still asking, or it couldn't be asked. */
+  serverPending?: 'asking' | 'failed';
   /** Whether this person is held to a content rating. */
   rated: boolean;
   value?: LiveTvPick;
@@ -86,7 +86,12 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
     return (
       <>
         {row('Live TV groups', `The Dispatcharr channel groups ${main ? 'you get' : `${name || 'this person'} gets`} in Live TV.`, null, (
-          <p className="text-xs text-muted-foreground">{value.groups.length} picked. Asking the server for Dispatcharr's groups; if this stays, reload the page.</p>
+          <p className="text-xs text-muted-foreground">
+            {value.groups.length} picked.{' '}
+            {serverPending === 'failed'
+              ? "Couldn't ask the server for Dispatcharr's groups. Reload the page to try again."
+              : "Asking the server for Dispatcharr's groups; if this stays, reload the page."}
+          </p>
         ))}
       </>
     );
@@ -139,7 +144,8 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
                     : "Couldn't read the groups from your browser: this page reads them from the stream addon, and can't reach an address only your server can."}
                 {' '}{value?.groups.length ?? 0} picked.
               </span>
-              {value ? <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => onChange(undefined)}>Clear</Button> : null}
+              {/* Dispatcharr's groups unread just now: not offered, as clearing would end a rated person's Live TV, or lift anyone else's limit. */}
+              {value && !(server && unreadable) ? <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => onChange(undefined)}>Clear</Button> : null}
             </div>
           ) : open ? (
             <>

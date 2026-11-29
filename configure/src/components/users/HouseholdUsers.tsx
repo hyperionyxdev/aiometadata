@@ -176,8 +176,8 @@ interface Person {
   addonUrl: string;
   /** Where the server reads this person's Live TV itself (Dispatcharr), its groups as the server read them. */
   liveSource?: LiveTvServerSource;
-  /** The server hasn't said yet where people's Live TV comes from. */
-  liveSourcePending?: boolean;
+  /** The server hasn't said yet where people's Live TV comes from: still asking, or it couldn't be asked. */
+  liveSourcePending?: 'asking' | 'failed';
   watchedPoint?: WatchedPoint;
   /** Why the watched point can't be set yet, while it can't. */
   watchedNote?: string;
@@ -850,10 +850,17 @@ export function HouseholdUsers() {
 
   // Where the server reads someone's Live TV itself (Dispatcharr), the groups they can be given come
   // from the server: the browser can't read them, as it reads a stream addon's.
-  const [liveSources, setLiveSources] = useState<Record<string, LiveTvServerSource> | null>(null);
+  // Each saved person's source by profile (none: the stream addon), and what someone added and not
+  // saved yet would get.
+  const [liveSources, setLiveSources] = useState<{ byProfile: Record<string, LiveTvServerSource | null>; added: LiveTvServerSource | null } | null>(null);
+  const [liveSourcesFailed, setLiveSourcesFailed] = useState(false);
   useEffect(() => {
     if (!jellyfin.enabled || !jellyfin.liveTv || !userUUID || isSaving) return;
     let cancelled = false;
+    setLiveSourcesFailed(false);
+    type Source = { profile?: string | null; source: string; addon?: string; groups?: string[] | null };
+    const serverSource = (p: Source | undefined): LiveTvServerSource | null =>
+      p?.source === 'dispatcharr' && typeof p.addon === 'string' ? { addon: p.addon, groups: Array.isArray(p.groups) ? p.groups : null } : null;
     fetch(`/api/jellyfin/${encodeURIComponent(userUUID)}/live-tv-sources`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -861,18 +868,23 @@ export function HouseholdUsers() {
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data || !Array.isArray(data.profiles)) return;
-        const bySource: Record<string, LiveTvServerSource> = {};
-        for (const p of data.profiles as Array<{ profile: string | null; source: string; addon?: string; groups?: string[] | null }>) {
-          if (p.source === 'dispatcharr' && typeof p.addon === 'string') {
-            bySource[p.profile ?? ''] = { addon: p.addon, groups: Array.isArray(p.groups) ? p.groups : null };
-          }
+        if (cancelled) return;
+        if (!data || !Array.isArray(data.profiles)) {
+          setLiveSourcesFailed(true);
+          return;
         }
-        setLiveSources(bySource);
+        const byProfile: Record<string, LiveTvServerSource | null> = {};
+        for (const p of data.profiles as Source[]) byProfile[p.profile ?? ''] = serverSource(p);
+        setLiveSources({ byProfile, added: serverSource(data.added) });
       })
-      .catch(() => undefined);
+      .catch(() => { if (!cancelled) setLiveSourcesFailed(true); });
     return () => { cancelled = true; };
   }, [jellyfin.enabled, jellyfin.liveTv, isSaving, userUUID, auth.password]);
+  const liveSourceFor = (profile: string): LiveTvServerSource | undefined => {
+    if (!liveSources) return undefined;
+    return (profile in liveSources.byProfile ? liveSources.byProfile[profile] : liveSources.added) ?? undefined;
+  };
+  const liveSourcePending = liveSources ? undefined : liveSourcesFailed ? 'failed' as const : 'asking' as const;
 
   const watchedPointFor = (profile: string, name: string): WatchedPoint | undefined => {
     if (!watchedPoints) return undefined;
@@ -991,8 +1003,8 @@ export function HouseholdUsers() {
       liveTv: config.jellyfinUserLiveTv,
     },
     addonUrl: config.jellyfinStreamUrl ?? '',
-    liveSource: liveSources?.[''],
-    liveSourcePending: liveSources === null,
+    liveSource: liveSourceFor(''),
+    liveSourcePending,
     catalogCount: catalogCountFor(config.jellyfinUserTags ?? [], config.jellyfinUserHiddenTags ?? []),
     trackerOptions: resumeSourceOptions,
     watchlistOptions,
@@ -1023,8 +1035,8 @@ export function HouseholdUsers() {
       avatar: user.avatar,
       user,
       addonUrl: user.streamUrl?.trim() || config.jellyfinStreamUrl || '',
-      liveSource: liveSources?.[user.id],
-      liveSourcePending: liveSources === null,
+      liveSource: liveSourceFor(user.id),
+      liveSourcePending,
       catalogCount: catalogCountFor(user.tags, user.hiddenTags),
       trackerOptions: holder ? trackerOptionsFor(user) : resumeSourceOptions,
       watchlistOptions: holder ? watchlistOptionsFor(user) : watchlistOptions,

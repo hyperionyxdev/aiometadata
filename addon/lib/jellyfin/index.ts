@@ -418,6 +418,8 @@ async function resumablePick(req: any, userUUID: string, config: any, type: stri
 const LIVE_MANIFEST_TTL_SECONDS = 7 * 24 * 60 * 60;
 // How long the configuration page waits for Dispatcharr's groups before saying it couldn't read them.
 const LIVE_SOURCES_WAIT_MS = 10 * 1000;
+// A profile id no saved profile has, for what a profile not yet saved would get.
+const NEW_PROFILE = '\u0000new';
 // How long a recordings list waits to place its channels in a held profile's groups.
 const RECORDING_REACH_WAIT_MS = 5 * 1000;
 // How long Dispatcharr's last lineup is kept for the next start: a restart or an image update then
@@ -5402,13 +5404,16 @@ export function register(addon: any, options: { loginRateLimit?: any; enabled?: 
     const directGroups = (direct: DispatcharrLive) => (read ??= inTime(liveTvGate.addon.manifest(DIRECT_BASE), LIVE_SOURCES_WAIT_MS)
       .then((manifest) => (manifest && direct.known() ? [...new Set(liveCatalogs(manifest).flatMap((c) => c.groups))] : null))
       .catch(() => null));
+    const sourceOf = async (direct: DispatcharrLive | null) =>
+      (direct ? { source: 'dispatcharr', addon: DIRECT_BASE, groups: await directGroups(direct) } : { source: 'addon' });
     const profiles = await Promise.all(listProfiles(config, userUUID).map(async (profile) => {
       const scoped = { ...scopeConfigToProfile({ ...config }, userUUID, profile.id ?? null), userUUID };
-      const direct = liveTvEnabled() ? dispatcharrOf(scoped) : null;
-      if (!direct) return { profile: profile.id ?? null, source: 'addon' };
-      return { profile: profile.id ?? null, source: 'dispatcharr', addon: DIRECT_BASE, groups: await directGroups(direct) };
+      return { profile: profile.id ?? null, ...(await sourceOf(liveTvEnabled() ? dispatcharrOf(scoped) : null)) };
     }));
-    res.json({ profiles });
+    // Someone added on the page and not saved yet gets what any new profile of this configuration
+    // would: Dispatcharr where it serves the whole configuration (or everyone).
+    const added = await sourceOf(liveTvEnabled() ? dispatcharrOf({ userUUID, jellyfinProfileId: NEW_PROFILE }) : null);
+    res.json({ profiles, added });
   });
 
   addon.post('/api/jellyfin/:userUUID/played-threshold', gate, approveRateLimit, async (req: any, res: any) => {
