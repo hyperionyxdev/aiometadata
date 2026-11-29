@@ -10,6 +10,11 @@ export interface GateDeps {
   enabled(): boolean;
   capped(config: any): boolean;
   baseFor(config: any): string | null;
+  /**
+   * The base a person's picked groups were picked from, by the address the pick names. Where it's
+   * absent, the base a configuration on that address would have.
+   */
+  pickBase?(addon: string): string | null;
   addon: AddonDeps;
 }
 
@@ -39,7 +44,9 @@ function accessOf(deps: Omit<GateDeps, 'addon'>, config: any): Access | null {
   if (!base) return null;
   const rated = deps.capped(config);
   const pick = config.jellyfinLiveTv;
-  const counts = Array.isArray(pick?.groups) && pick.groups.length > 0 && deps.baseFor({ jellyfinStreamUrl: pick.addon }) === base;
+  const pickedFrom = typeof pick?.addon !== 'string' ? null
+    : deps.pickBase ? deps.pickBase(pick.addon) : deps.baseFor({ jellyfinStreamUrl: pick.addon });
+  const counts = Array.isArray(pick?.groups) && pick.groups.length > 0 && pickedFrom === base;
   if (!counts) return rated ? null : { base, rated };
   // A choice made with or without a rating counts only while that still holds.
   const only = pick.only?.rated === rated ? pick.only.on === true : rated;

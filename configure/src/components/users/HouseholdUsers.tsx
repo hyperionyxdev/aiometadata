@@ -24,7 +24,7 @@ import { MAX_TAG_NAME_LENGTH, type CardService, type CatalogConfig, type Jellyfi
 import { UserAccounts } from '@/components/jellyfin/UserAccounts';
 import { SkipSourcePicker } from '@/components/jellyfin/SkipSourcePicker';
 import { StreamAddonField } from '@/components/jellyfin/StreamAddonField';
-import { LiveTvGroups } from '@/components/jellyfin/LiveTvGroups';
+import { LiveTvGroups, type LiveTvServerSource } from '@/components/jellyfin/LiveTvGroups';
 import { Face } from '@/components/users/Face';
 import { JellyfinGlyph } from '@/components/settings/JellyfinGlyph';
 import { CARD_SERVICES, connectedServices, handoffNameClash, isHolder, mainConnectedServices, mainPersonName, newPersonId, personNameTaken, pinInvalid, showsAlsoKnownAs, trackerOptionsFor, watchlistOptionsFor } from '@/lib/cardAccounts';
@@ -174,6 +174,8 @@ interface Person {
   watchlistOptions: WatchlistOption[];
   /** The stream addon this person plays from. */
   addonUrl: string;
+  /** Where the server reads this person's Live TV itself (Dispatcharr), its groups as the server read them. */
+  liveSource?: LiveTvServerSource;
   watchedPoint?: WatchedPoint;
   /** Why the watched point can't be set yet, while it can't. */
   watchedNote?: string;
@@ -371,7 +373,7 @@ function tagSummary(mode: TagMode, shown: string[], hidden: string[]): string {
 }
 
 function PersonDetail({ person, allTags, hasPmdb, mainSkipSource, showHandoff, jellyfin, liveTv, configRated, stremioOn }: PersonDetailProps) {
-  const { name, avatar, main, user, addonUrl, catalogCount, trackerOptions, watchlistOptions, watchedPoint, watchedNote, onChange, onRemove, onForget, accountsEditor } = person;
+  const { name, avatar, main, user, addonUrl, liveSource, catalogCount, trackerOptions, watchlistOptions, watchedPoint, watchedNote, onChange, onRemove, onForget, accountsEditor } = person;
   const chosen = user.tags ?? [];
   const hidden = user.hiddenTags ?? [];
   const toggleTag = (tag: string) =>
@@ -644,6 +646,7 @@ function PersonDetail({ person, allTags, hasPmdb, mainSkipSource, showHandoff, j
                 name={name}
                 main={main}
                 addonUrl={addonUrl}
+                server={liveSource}
                 rated={configRated || caps.length > 0}
                 value={user.liveTv}
                 onChange={(next) => onChange({ liveTv: next })}
@@ -842,6 +845,32 @@ export function HouseholdUsers() {
   }, [jellyfin.enabled, isSaving, userUUID, auth.password]);
   const watchedNote = !userUUID ? 'Save the configuration first, then set this.' : watchedFailed ? "Couldn't load this. Reload the page to try again." : undefined;
 
+  // Where the server reads someone's Live TV itself (Dispatcharr), the groups they can be given come
+  // from the server: the browser can't read them, as it reads a stream addon's.
+  const [liveSources, setLiveSources] = useState<Record<string, LiveTvServerSource> | null>(null);
+  useEffect(() => {
+    if (!jellyfin.enabled || !jellyfin.liveTv || !userUUID || isSaving) return;
+    let cancelled = false;
+    fetch(`/api/jellyfin/${encodeURIComponent(userUUID)}/live-tv-sources`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: auth.password || undefined }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.profiles)) return;
+        const bySource: Record<string, LiveTvServerSource> = {};
+        for (const p of data.profiles as Array<{ profile: string | null; source: string; addon?: string; groups?: string[] | null }>) {
+          if (p.source === 'dispatcharr' && typeof p.addon === 'string') {
+            bySource[p.profile ?? ''] = { addon: p.addon, groups: Array.isArray(p.groups) ? p.groups : null };
+          }
+        }
+        setLiveSources(bySource);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [jellyfin.enabled, jellyfin.liveTv, isSaving, userUUID, auth.password]);
+
   const watchedPointFor = (profile: string, name: string): WatchedPoint | undefined => {
     if (!watchedPoints) return undefined;
     return {
@@ -959,6 +988,7 @@ export function HouseholdUsers() {
       liveTv: config.jellyfinUserLiveTv,
     },
     addonUrl: config.jellyfinStreamUrl ?? '',
+    liveSource: liveSources?.[''],
     catalogCount: catalogCountFor(config.jellyfinUserTags ?? [], config.jellyfinUserHiddenTags ?? []),
     trackerOptions: resumeSourceOptions,
     watchlistOptions,
@@ -989,6 +1019,7 @@ export function HouseholdUsers() {
       avatar: user.avatar,
       user,
       addonUrl: user.streamUrl?.trim() || config.jellyfinStreamUrl || '',
+      liveSource: liveSources?.[user.id],
       catalogCount: catalogCountFor(user.tags, user.hiddenTags),
       trackerOptions: holder ? trackerOptionsFor(user) : resumeSourceOptions,
       watchlistOptions: holder ? watchlistOptionsFor(user) : watchlistOptions,

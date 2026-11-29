@@ -76,8 +76,9 @@ import { oneIdAsked, withCriticRatings } from './criticRatings';
 import { ImageQueueFull, SIZED_WIDTH, imageQueueFull, inImageSlot, shrinkToWidth, widthStep } from '../posterCache/resize';
 import { IMAGE_CSP } from '../posterCache/proxyResponse';
 import { registerStubs } from './stubs';
-import { createAddonReader, hash as addonHash } from './addonReader';
+import { createAddonReader, hash as addonHash, inTime } from './addonReader';
 import { liveTvEnabled, liveTvFor, liveTvReady, liveTvRecall, type GateDeps } from './livetv/gate';
+import { liveCatalogs } from './livetv/catalogs';
 import { registerLiveTv } from './livetv/routes';
 import { liveAllowed, liveFavourite, liveGroups, liveItem, livePlayback, liveSearch, liveTvViewFor, type HandlerDeps } from './livetv/handlers';
 import { livePrimaryKind, liveTvViewId } from './livetv/items';
@@ -89,7 +90,7 @@ import { checkSportsFor, sportsGuideKey } from './sports/live';
 import { gameTagger, registerSports } from './sports/serve';
 import { unnamedChannels } from './livetv/limits';
 import { dispatcharrFor, dispatcharrLive, type DispatcharrLive } from './dispatcharr';
-import { DIRECT_BASE, withDispatcharr } from './dispatcharr/addon';
+import { DIRECT_BASE, isDirectBase, withDispatcharr } from './dispatcharr/addon';
 import { liveUrlFor } from './dispatcharr/hls';
 import { currentRecorder, mayRecord, registerRecordings, type ChannelRef, type ProgrammeInfo } from './recordings';
 import { recordingSettings } from './recordings/settings';
@@ -415,6 +416,8 @@ async function resumablePick(req: any, userUUID: string, config: any, type: stri
 }
 
 const LIVE_MANIFEST_TTL_SECONDS = 7 * 24 * 60 * 60;
+// How long the configuration page waits for Dispatcharr's groups before saying it couldn't read them.
+const LIVE_SOURCES_WAIT_MS = 10 * 1000;
 
 // Favourite channels as this server kept them before upstream's Live TV: the channels' ids, with
 // the profile's other server-side preferences.
@@ -509,6 +512,10 @@ const liveTvGate: GateDeps = {
   // Where the server reads Dispatcharr for this profile, its Live TV comes from there
   // (`dispatcharr/addon.ts`); otherwise from the stream addon's live catalogs.
   baseFor: (config: any) => (dispatcharrOf(config) ? DIRECT_BASE : normaliseStreamBase(config?.jellyfinStreamUrl || '')),
+  // Groups picked from Dispatcharr name its base; any other pick, the stream addon it was read from.
+  // Told apart by the pick itself, never by who asks: picked from a stream addon, a person's groups
+  // don't hold them on Dispatcharr, whose groups are others.
+  pickBase: (addon: string) => (isDirectBase(addon.trim()) ? DIRECT_BASE : normaliseStreamBase(addon)),
   addon: withDispatcharr(createAddonReader({
     userAgent: () => streamUserAgent(),
     fetch: addonFetch,
@@ -5332,6 +5339,39 @@ export function register(addon: any, options: { loginRateLimit?: any; enabled?: 
       percent: await storedPlayedThreshold(userUUID, profile.id),
     })));
     res.json({ serverDefault: serverPlayedThreshold(), profiles });
+  });
+
+  // Each person's Live TV source, and where the server reads the channels itself (Dispatcharr) the
+  // channel groups to pick from: the configuration page reads a stream addon's groups from the
+  // browser, but can't reach Dispatcharr, and its groups aren't the stream addon's.
+  addon.post('/api/jellyfin/:userUUID/live-tv-sources', gate, approveRateLimit, async (req: any, res: any) => {
+    const userUUID = String(req.params.userUUID);
+    const password = req.body?.password;
+
+    const accountId = req.session?.accountId;
+    const owns = Boolean(accountId) && (await database.ownsConfig(accountId, userUUID));
+    const verified = !owns && password ? await database.verifyUserAndGetConfig(userUUID, String(password)) : null;
+    if (!owns && !verified) {
+      res.status(401).json({ error: 'Sign in or enter the configuration password to read the Live TV groups' });
+      return;
+    }
+
+    const config = verified ?? (await database.getUserConfig(userUUID).catch(() => null));
+    if (!config) {
+      res.status(404).json({ error: 'No such configuration' });
+      return;
+    }
+    // Read once for everyone it serves, and not waited on for long.
+    let direct: Promise<string[] | null> | null = null;
+    const directGroups = () => (direct ??= inTime(liveTvGate.addon.manifest(DIRECT_BASE), LIVE_SOURCES_WAIT_MS)
+      .then((manifest) => (manifest ? [...new Set(liveCatalogs(manifest).flatMap((c) => c.groups))] : null))
+      .catch(() => null));
+    const profiles = await Promise.all(listProfiles(config, userUUID).map(async (profile) => {
+      const scoped = { ...scopeConfigToProfile({ ...config }, userUUID, profile.id ?? null), userUUID };
+      if (!liveTvEnabled() || !dispatcharrOf(scoped)) return { profile: profile.id ?? null, source: 'addon' };
+      return { profile: profile.id ?? null, source: 'dispatcharr', addon: DIRECT_BASE, groups: await directGroups() };
+    }));
+    res.json({ profiles });
   });
 
   addon.post('/api/jellyfin/:userUUID/played-threshold', gate, approveRateLimit, async (req: any, res: any) => {

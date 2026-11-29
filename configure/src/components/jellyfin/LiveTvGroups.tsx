@@ -20,24 +20,36 @@ import { checkStreamManifest } from '@/lib/jellyfinClient';
 import { manifestUrlOf, MAX_PICKED, onlyPicked, sameAddon, withGroups, withOnly } from '@/lib/liveTvGroups';
 import { cn } from '@/lib/utils';
 
+/**
+ * Live TV the server reads itself (Dispatcharr): the base a pick names, and the groups as the server
+ * read them, or null where it couldn't just now.
+ */
+export interface LiveTvServerSource {
+  addon: string;
+  groups: string[] | null;
+}
+
 const CHECK_DELAY_MS = 600;
 const CHECK_STALE_MS = 5 * 60_000;
 
-export function LiveTvGroups({ id, name, main, addonUrl, rated, value, onChange, row }: {
+export function LiveTvGroups({ id, name, main, addonUrl, server, rated, value, onChange, row }: {
   id: string;
   name: string;
   main?: boolean;
   /** The playback addon this person plays from. */
   addonUrl: string;
+  /** Where the server reads this person's Live TV itself: its groups, read there, not from the browser. */
+  server?: LiveTvServerSource;
   /** Whether this person is held to a content rating. */
   rated: boolean;
   value?: LiveTvPick;
   onChange: (next: LiveTvPick | undefined) => void;
   row: (label: string, description: string, control: ReactNode, body: ReactNode) => ReactNode;
 }) {
-  const url = addonUrl.trim();
-  const manifestUrl = manifestUrlOf(url);
-  const readable = manifestUrl !== null;
+  const url = server ? server.addon : addonUrl.trim();
+  // Read from the browser only where the server doesn't read the channels itself.
+  const manifestUrl = server ? null : manifestUrlOf(url);
+  const readable = server ? server.groups !== null : manifestUrl !== null;
   const [settled, setSettled] = useState(manifestUrl);
   useEffect(() => {
     const timer = window.setTimeout(() => setSettled(manifestUrl), CHECK_DELAY_MS);
@@ -47,7 +59,7 @@ export function LiveTvGroups({ id, name, main, addonUrl, rated, value, onChange,
   const manifest = useQuery({
     queryKey: ['stream-manifest', manifestUrl ?? ''],
     queryFn: ({ signal }) => checkStreamManifest(manifestUrl ?? '', signal),
-    enabled: readable && settled === manifestUrl,
+    enabled: !server && readable && settled === manifestUrl,
     staleTime: CHECK_STALE_MS,
     retry: false,
   });
@@ -56,27 +68,32 @@ export function LiveTvGroups({ id, name, main, addonUrl, rated, value, onChange,
   const [warning, setWarning] = useState(false);
 
   const check = manifest.data;
-  const groups = useMemo(() => (check?.ok ? check.groups : []), [check]);
+  const groups = useMemo(() => (server ? server.groups ?? [] : check?.ok ? check.groups : []), [server, check]);
   const stale = Boolean(value && !sameAddon(value.addon, url));
   const picked = useMemo(() => new Set(stale ? [] : value?.groups ?? []), [stale, value]);
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const shown = groups.filter((group) => words.every((word) => group.toLowerCase().includes(word)));
   const gone = useMemo(() => [...picked].filter((group) => !groups.includes(group)), [picked, groups]);
 
-  const unreadable = !readable || (check !== undefined && !check.ok);
-  const none = check?.ok && !groups.length;
-  if (!groups.length && !(value && (unreadable || none))) return null;
+  const unreadable = server ? server.groups === null : !readable || (check !== undefined && !check.ok);
+  const none = server ? server.groups !== null && !groups.length : check?.ok && !groups.length;
+  const reading = !server && readable && check === undefined;
+  // Said rather than hidden, where nothing can be picked: with a content rating, none picked is no
+  // Live TV, and a row that wasn't there left no way to tell why or what to change.
+  if (reading && !value) return null;
+  if (none && !value && !rated) return null;
 
   const set = (next: string[]) => onChange(withGroups(stale ? undefined : value, url, next));
   const toggle = (group: string) => set(picked.has(group) ? [...picked].filter((g) => g !== group) : [...picked, group]);
   const only = onlyPicked(stale ? undefined : value, rated);
   const who = main ? 'you' : name || 'this person';
 
+  const kind = server ? 'Dispatcharr channel groups' : 'channel groups';
   const description = picked.size
-    ? `The channel groups ${who} get${main ? '' : 's'} in Live TV.`
+    ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV.`
     : rated
-      ? `The channel groups ${who} get${main ? '' : 's'} in Live TV. None picked means no Live TV, because of the content rating.`
-      : `The channel groups ${who} get${main ? '' : 's'} in Live TV. None picked means all of them.`;
+      ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV. None picked means no Live TV, because of the content rating.`
+      : `The ${kind} ${who} get${main ? '' : 's'} in Live TV. None picked means all of them.`;
 
   const pickable = !unreadable && !none;
   const toggleOpen = () => {
@@ -98,7 +115,14 @@ export function LiveTvGroups({ id, name, main, addonUrl, rated, value, onChange,
           {stale ? <p className="text-xs text-amber-400">These were picked for another addon.{none ? '' : ' Pick them again.'}</p> : null}
           {!pickable ? (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <span>{none ? 'This addon has no channel groups.' : "Couldn't read the groups from your browser."} {value?.groups.length ?? 0} picked.</span>
+              <span>
+                {none
+                  ? (server ? 'Dispatcharr lists no channel groups.' : 'This addon has no channel groups.')
+                  : server
+                    ? "The server couldn't read Dispatcharr's groups just now. Reload the page to try again."
+                    : "Couldn't read the groups from your browser: this page reads them from the stream addon, and can't reach an address only your server can."}
+                {' '}{value?.groups.length ?? 0} picked.
+              </span>
               {value ? <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => onChange(undefined)}>Clear</Button> : null}
             </div>
           ) : open ? (

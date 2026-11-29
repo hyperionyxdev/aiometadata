@@ -186,3 +186,51 @@ test("the Live TV view's source mark tells Dispatcharr from the stream addon, wi
   assert.equal(viaAddon, sourceMark({ base: addonBase, catalogs: [catalog('abc.xtream')] }));
   assert.ok(!viaAddon.includes('secret'));
 });
+
+// A person's picked groups, on a server where Live TV comes from Dispatcharr: the gate as the server
+// wires it, telling a pick from Dispatcharr from one from a stream addon by the base it names.
+function pickGate() {
+  const { addon } = setUp();
+  const gate: GateDeps = {
+    enabled: () => true,
+    capped: (config: any) => config?.rated === true,
+    baseFor: () => DIRECT_BASE,
+    pickBase: (picked: string) => (picked.trim() === DIRECT_BASE ? DIRECT_BASE : picked.trim()),
+    addon,
+  };
+  return gate;
+}
+const pickOf = (addon: string, groups: string[], only?: { on: boolean; rated: boolean }) => ({ addon, groups, ...(only ? { only } : {}) });
+const groupsOf = (live: any) => live?.catalogs.flatMap((c: any) => c.groups) ?? null;
+
+test('a person with a content rating and no groups picked gets no Live TV from Dispatcharr', async () => {
+  const gate = pickGate();
+  assert.equal(await liveTvReady(gate, { rated: true }), null);
+});
+
+test('a person with a content rating gets just the Dispatcharr groups picked for them', async () => {
+  const gate = pickGate();
+  const live = await liveTvReady(gate, { rated: true, jellyfinLiveTv: pickOf(DIRECT_BASE, ['News']) });
+  assert.deepEqual(groupsOf(live), ['News']);
+  // Held to them in search and the groups menu too, with the rating.
+  assert.deepEqual(live!.reach.flatMap((c) => c.groups), ['News']);
+  const channels = await listChannels(gate.addon, live!.base, live!.catalogs, { startIndex: 0, limit: 50 });
+  assert.deepEqual(channels.channels.map((c) => c.meta.name), ['News One']);
+});
+
+test("groups picked from a stream addon don't hold a person on Dispatcharr", async () => {
+  const gate = pickGate();
+  // With a rating: none counts, so no Live TV, as with none picked.
+  assert.equal(await liveTvReady(gate, { rated: true, jellyfinLiveTv: pickOf('https://addon.example/abc', ['News']) }), null);
+  // Without: every Dispatcharr group, as with none picked.
+  const open = await liveTvReady(gate, { jellyfinLiveTv: pickOf('https://addon.example/abc', ['News'], { on: true, rated: false }) });
+  assert.deepEqual(groupsOf(open), ['Sport', 'News', '24/7 Films']);
+});
+
+test('a person without a rating keeps every Dispatcharr group, or only those picked when asked', async () => {
+  const gate = pickGate();
+  assert.deepEqual(groupsOf(await liveTvReady(gate, {})), ['Sport', 'News', '24/7 Films']);
+  const only = await liveTvReady(gate, { jellyfinLiveTv: pickOf(DIRECT_BASE, ['Sport'], { on: true, rated: false }) });
+  assert.deepEqual(groupsOf(only), ['Sport']);
+  assert.deepEqual(only!.reach.flatMap((c) => c.groups), ['Sport']);
+});

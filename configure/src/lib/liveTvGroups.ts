@@ -81,6 +81,8 @@ export function manifestUrlOf(url: string): string | null {
 }
 
 export function sameAddon(a: string, b: string): boolean {
+  // The same name, whatever it is: a source the server reads itself has no web address.
+  if (a.trim() && a.trim() === b.trim()) return true;
   const [one, other] = [a, b].map((url) => baseOf(url.trim().replace(/^stremio:\/\//i, 'https://')));
   return one !== null && one === other;
 }
