@@ -147,7 +147,7 @@ an addon's), gives what is already held, or empty lists, rather than an error.
   picked. As upstream, a person with a content rating gets no Live TV until groups are picked for
   them.
 - **After a restart or an image update** Live TV starts on the lineup Dispatcharr gave last, kept in
-  Redis (renewed daily while the server runs, for a week after; by a hash of the settings and login
+  Redis (renewed at most once a day while Live TV is in use, and let go after a week without use; by a hash of the settings and login
   that change what's listed, never a key or password; never an empty read), and reads it afresh
   behind: the channels and groups are there at once, so a person held to groups picked keeps their
   Live TV while Dispatcharr is slow to answer. Other settings or another login read their own. A
