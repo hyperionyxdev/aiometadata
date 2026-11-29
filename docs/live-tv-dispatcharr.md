@@ -142,8 +142,10 @@ an addon's), gives what is already held, or empty lists, rather than an error.
   Live TV's copies, and the Live TV view's source mark changes with the settings.
 - **A person's Live TV groups** (Configuration › People › a person › Live TV groups) list
   Dispatcharr's groups where that person's Live TV comes from Dispatcharr; the server reads them for
-  the page. Groups picked from the stream addon don't hold a person on Dispatcharr. As upstream, a
-  person with a content rating gets no Live TV until groups are picked for them.
+  the page. Groups picked from the stream addon don't count on Dispatcharr: picked to show, the
+  person gets every Dispatcharr group; picked as their only ones, no Live TV until Dispatcharr's are
+  picked. As upstream, a person with a content rating gets no Live TV until groups are picked for
+  them.
 - **After a restart or an image update** Live TV starts on the lineup Dispatcharr gave last, kept in
   Redis (renewed daily while the server runs, for a week after; by a hash of the settings and login
   that change what's listed, never a key or password; never an empty read), and reads it afresh

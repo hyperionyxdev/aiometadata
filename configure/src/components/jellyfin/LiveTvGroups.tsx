@@ -101,11 +101,15 @@ export function LiveTvGroups({ id, name, main, addonUrl, server, serverPending, 
   const who = main ? 'you' : name || 'this person';
 
   const kind = server ? 'Dispatcharr channel groups' : 'channel groups';
+  // Picked for another addon as the only ones: the server gives no Live TV until they're picked again.
+  const heldElsewhere = stale && !rated && Boolean(value?.groups.length) && onlyPicked(value, false);
   const description = picked.size
     ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV.`
     : rated
       ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV. None picked means no Live TV, because of the content rating.`
-      : `The ${kind} ${who} get${main ? '' : 's'} in Live TV. None picked means all of them.`;
+      : heldElsewhere
+        ? `The ${kind} ${who} get${main ? '' : 's'} in Live TV. None picked means no Live TV for now, because the groups picked before were the only ones.`
+        : `The ${kind} ${who} get${main ? '' : 's'} in Live TV. None picked means all of them.`;
 
   const pickable = !unreadable && !none;
   const toggleOpen = () => {

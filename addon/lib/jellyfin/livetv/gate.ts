@@ -48,8 +48,14 @@ function accessOf(deps: Omit<GateDeps, 'addon'>, config: any): Access | null {
   const pick = config.jellyfinLiveTv;
   const pickedFrom = typeof pick?.addon !== 'string' ? null
     : deps.pickBase ? deps.pickBase(pick.addon) : deps.baseFor({ jellyfinStreamUrl: pick.addon });
-  const counts = Array.isArray(pick?.groups) && pick.groups.length > 0 && pickedFrom === base;
-  if (!counts) return rated ? null : { base, rated };
+  const anyPicked = Array.isArray(pick?.groups) && pick.groups.length > 0;
+  const counts = anyPicked && pickedFrom === base;
+  if (!counts) {
+    // Groups picked as someone's only ones, from another source than theirs now: no Live TV until
+    // they're picked again, rather than every channel. Picked only to show, every channel.
+    const heldElsewhere = anyPicked && pick.only?.rated === rated && pick.only.on === true;
+    return rated || heldElsewhere ? null : { base, rated };
+  }
   // A choice made with or without a rating counts only while that still holds.
   const only = pick.only?.rated === rated ? pick.only.on === true : rated;
   return { base, rated, picked: { groups: new Set<string>(pick.groups), only } };

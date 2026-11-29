@@ -233,9 +233,15 @@ test("groups picked from a stream addon don't hold a person on Dispatcharr", asy
   const gate = pickGate();
   // With a rating: none counts, so no Live TV, as with none picked.
   assert.equal(await liveTvReady(gate, { rated: true, jellyfinLiveTv: pickOf('https://addon.example/abc', ['News']) }), null);
-  // Without: every Dispatcharr group, as with none picked.
-  const open = await liveTvReady(gate, { jellyfinLiveTv: pickOf('https://addon.example/abc', ['News'], { on: true, rated: false }) });
+  // Without, picked only to show: every Dispatcharr group, as with none picked.
+  const open = await liveTvReady(gate, { jellyfinLiveTv: pickOf('https://addon.example/abc', ['News'], { on: false, rated: false }) });
   assert.deepEqual(groupsOf(open), ['Sport', 'News', '24/7 Films']);
+  assert.ok(!open!.held);
+  // Without, picked as the only ones: none, until they're picked again, rather than every channel.
+  assert.equal(await liveTvReady(gate, { jellyfinLiveTv: pickOf('https://addon.example/abc', ['News'], { on: true, rated: false }) }), null);
+  // A choice made under a rating that has since gone doesn't hold.
+  const lifted = await liveTvReady(gate, { jellyfinLiveTv: pickOf('https://addon.example/abc', ['News'], { on: true, rated: true }) });
+  assert.deepEqual(groupsOf(lifted), ['Sport', 'News', '24/7 Films']);
 });
 
 test('a person without a rating keeps every Dispatcharr group, or only those picked when asked', async () => {
