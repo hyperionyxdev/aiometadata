@@ -138,9 +138,12 @@ an addon's), gives what is already held, or empty lists, rather than an error.
   the page. Groups picked from the stream addon don't hold a person on Dispatcharr. As upstream, a
   person with a content rating gets no Live TV until groups are picked for them.
 - **After a restart or an image update** Live TV starts on the lineup Dispatcharr gave last, kept in
-  Redis for a week (by a hash of the settings that change what's listed, never a key or password),
-  and reads it afresh behind: the channels and groups are there at once, so a person held to groups
-  picked keeps their Live TV while Dispatcharr is slow to answer. Other settings read their own.
+  Redis (renewed daily while the server runs, for a week after; by a hash of the settings and login
+  that change what's listed, never a key or password; never an empty read), and reads it afresh
+  behind: the channels and groups are there at once, so a person held to groups picked keeps their
+  Live TV while Dispatcharr is slow to answer. Other settings or another login read their own. A
+  copy no read has confirmed within an hour of the start is let go, and Live TV says Dispatcharr
+  can't be read.
 - **A favourite Dispatcharr no longer lists** is left out, rather than shown without a name.
 - **Catch-up covers programmes that have ended.** One still on, on a catch-up channel, plays live
   (and is sent as live), since the provider's timeshift is asked for a programme's whole length.

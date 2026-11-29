@@ -24,6 +24,11 @@ const LINEUP_RETRY_MS = 30 * 1000;
 const SWITCH_WAIT_MS = 3 * 1000;
 // The longest the first lineup after a start waits for the copy kept across restarts.
 const STORE_WAIT_MS = 1000;
+// An unchanged lineup is kept again this often, so its copy outlives a server up for weeks.
+const KEEP_AGAIN_MS = 24 * 60 * 60 * 1000;
+// How long a copy kept from before a start is used while Dispatcharr can't be read: past it, Live TV
+// says it can't be read rather than go on with channels no read has confirmed.
+const KEPT_GRACE_MS = 60 * 60 * 1000;
 
 /** Where the last lineup read is kept across restarts (the server's Redis). */
 export interface LineupStore {
@@ -43,7 +48,10 @@ export function keepLineupsIn(store: LineupStore | null): void {
  * password. Other settings, another lineup.
  */
 function storeKeyOf(settings: DispatcharrSettings): string {
-  const parts = [settings.url, settings.streamUrl, settings.xc?.username ?? null, settings.groups];
+  // The login by its user, or by a short hash of its API key (random, so a few hex digits of its hash
+  // give nothing away), never a password: another login can be shown other channels.
+  const login = settings.username ?? (settings.apiKey ? `key:${createHash('sha256').update(settings.apiKey).digest('hex').slice(0, 8)}` : null);
+  const parts = [settings.url, settings.streamUrl, login, settings.xc?.username ?? null, settings.groups];
   return `jellyfin:dispatcharr:lineup:${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)}`;
 }
 
@@ -60,6 +68,9 @@ export class DispatcharrLive {
   private lineupFailure: { at: number; error: any } | null = null;
   private restoring: Promise<void> | null = null;
   private keptText: string | null = null;
+  private keptAt = 0;
+  /** When a copy from before a start was taken up, until a read of Dispatcharr confirms the lineup. */
+  private restoredAt: number | null = null;
   private status: { at: number; map: Map<string, number> } | null = null;
   private statusLoading: Promise<void> | null = null;
   private statusRefusedAt = 0;
@@ -88,8 +99,9 @@ export class DispatcharrLive {
     this.restoring ??= inTime(store.get(storeKeyOf(this.settings)), STORE_WAIT_MS)
       .then((text) => {
         const kept = lineupFromStored(text);
-        if (kept && !this.lineupHeld) {
+        if (kept && kept.channels.length && !this.lineupHeld) {
           this.lineupHeld = kept;
+          this.restoredAt = Date.now();
           logger.info(`Started on the ${kept.channels.length} channels kept from Dispatcharr's last read; reading them afresh`);
         }
       })
@@ -97,13 +109,15 @@ export class DispatcharrLive {
     return this.restoring;
   }
 
-  /** Kept for the next start, where it changed. */
+  /** Kept for the next start, where it changed, and again now and then so the copy doesn't run out. */
   private keep(lineup: Lineup): void {
     const store = lineupStore;
-    if (!store) return;
+    // An empty read (a login that briefly sees nothing) never takes the place of a good copy.
+    if (!store || !lineup.channels.length) return;
     const text = storedLineup({ ...lineup, at: 0 });
-    if (text === this.keptText) return;
+    if (text === this.keptText && Date.now() - this.keptAt < KEEP_AGAIN_MS) return;
     this.keptText = text;
+    this.keptAt = Date.now();
     // Its own read time, not the one compared above, so a kept copy is read afresh after a start.
     store.set(storeKeyOf(this.settings), storedLineup(lineup)).catch((error: any) => {
       logger.warn(`Dispatcharr's lineup couldn't be kept for the next start: ${error?.message || error}`);
@@ -121,14 +135,24 @@ export class DispatcharrLive {
     this.lineupLoading ??= readLineup(this.client, this.settings)
       .then((lineup) => {
         this.lineupFailure = null;
+        this.restoredAt = null;
         this.keep(lineup);
         return (this.lineupHeld = lineup);
       })
       .catch((error: any) => {
         logger.warn(`Dispatcharr's channels could not be read: ${error?.message || error}`);
         this.lineupFailure = { at: Date.now(), error };
-        if (!this.lineupHeld) throw error;
-        return this.lineupHeld;
+        // A copy from before the start that no read has confirmed in an hour is let go.
+        if (this.restoredAt !== null && Date.now() - this.restoredAt > KEPT_GRACE_MS) {
+          logger.warn("Dispatcharr still can't be read; the channels kept from before the start are no longer used");
+          this.lineupHeld = null;
+          this.restoredAt = null;
+        }
+        if (this.lineupHeld) return this.lineupHeld;
+        // Read behind a lineup already handed out, so nobody waits on this one: it settles quietly,
+        // and the next ask is told Dispatcharr can't be read.
+        if (held) return held;
+        throw error;
       })
       .finally(() => (this.lineupLoading = null));
     return held ?? this.lineupLoading;

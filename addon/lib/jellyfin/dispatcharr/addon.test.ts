@@ -26,6 +26,8 @@ let url = '';
 let realAsked: string[] = [];
 // While on, the fake Dispatcharr answers nothing, as one that's slow to come up.
 let hanging = false;
+// While on, the fake Dispatcharr refuses every read, as one whose login no longer works.
+let refusing = false;
 
 const channels = [
   { id: 7, uuid: 'uuid-7', name: 'News One', channel_number: 2, channel_group_id: 1, logo_id: 9, epg_data_id: 3, hidden_from_output: false },
@@ -48,6 +50,11 @@ const routes: Record<string, () => [number, any]> = {
 before(async () => {
   fake = http.createServer((req, res) => {
     if (hanging) return;
+    if (refusing) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{}');
+      return;
+    }
     const path = new URL(req.url ?? '/', 'http://fake').pathname;
     const handler = routes[`${req.method} ${path}`];
     const signedIn = req.headers['x-api-key'] === 'KEY';
@@ -411,6 +418,77 @@ test("after a restart, Live TV starts on Dispatcharr's lineup kept from before, 
   } finally {
     hanging = false;
     fake.closeAllConnections?.();
+    keepLineupsIn(null);
+  }
+});
+
+test("the kept lineup is the login's own, never an empty read, kept again daily, and let go if never confirmed", async (t) => {
+  const { keepLineupsIn } = await import('./index');
+  const kept = new Map<string, string>();
+  let sets = 0;
+  keepLineupsIn({ get: async (key) => kept.get(key) ?? null, set: async (key, value) => (sets++, kept.set(key, value)) });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  try {
+    const first = new DispatcharrLive(settings());
+    await first.lineup();
+    await settle();
+    assert.equal(sets, 1);
+    // Another login is another lineup: nothing kept for it.
+    const otherLogin = new DispatcharrLive({ ...settings(), apiKey: 'OTHER' });
+    await otherLogin.restore();
+    assert.equal(otherLogin.known(), null);
+    // The key names no key or password.
+    assert.ok([...kept.keys()].every((key) => !key.includes('KEY') && !key.includes('OTHER')));
+
+    // Unchanged reads aren't kept again, until a day has passed.
+    const realNow = Date.now;
+    let shift = 0;
+    t.mock.method(Date, 'now', () => realNow() + shift);
+    shift = 10 * 60 * 1000;
+    await first.lineup();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await first.lineup();
+    await settle();
+    assert.equal(sets, 1);
+    shift = 25 * 60 * 60 * 1000;
+    await first.lineup();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await first.lineup();
+    await settle();
+    assert.equal(sets, 2);
+
+    // An empty read never takes the place of the copy.
+    const saved = channels.splice(0, channels.length);
+    try {
+      const empty = new DispatcharrLive({ ...settings(), cacheMs: 0 });
+      await empty.restore();
+      await empty.lineup();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await empty.lineup();
+      await settle();
+      assert.equal(sets, 2);
+    } finally {
+      channels.push(...saved);
+    }
+
+    // Started on the copy while Dispatcharr refuses: used for an hour, then let go.
+    // (Later than the copy was kept, as a start always is.)
+    refusing = true;
+    shift = 26 * 60 * 60 * 1000;
+    const restored = new DispatcharrLive({ ...settings(), cacheMs: 0 });
+    assert.equal((await restored.lineup()).channels.length, 3);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Still refused within the hour: the copy is used.
+    assert.equal((await restored.lineup()).channels.length, 3);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    shift = 28 * 60 * 60 * 1000;
+    await restored.lineup().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(restored.known(), null);
+    // The next ask is told Dispatcharr can't be read.
+    await assert.rejects(restored.lineup());
+  } finally {
+    refusing = false;
     keepLineupsIn(null);
   }
 });
