@@ -78,13 +78,13 @@ import { IMAGE_CSP } from '../posterCache/proxyResponse';
 import { registerStubs } from './stubs';
 import { createAddonReader, hash as addonHash, inTime } from './addonReader';
 import { liveTvEnabled, liveTvFor, liveTvReady, liveTvRecall, type GateDeps } from './livetv/gate';
-import { liveCatalogs } from './livetv/catalogs';
+import { liveCatalogs, narrowedTo } from './livetv/catalogs';
 import { registerLiveTv } from './livetv/routes';
 import { liveAllowed, liveFavourite, liveGroups, liveItem, livePlayback, liveSearch, liveTvViewFor, type HandlerDeps } from './livetv/handlers';
 import { livePrimaryKind, liveTvViewId } from './livetv/items';
 import { liveReportGuard } from './livetv/reports';
 import { asDefault, createLivePins, liveSourceIds, pickLive, pinScope, sourcesNamed } from './livetv/sources';
-import { GONE, guideChannels, placementFor } from './livetv/lineup';
+import { GONE, guideChannels, placementFor, placementsFor } from './livetv/lineup';
 import { programmesFor } from './livetv/guide';
 import { checkSportsFor, sportsGuideKey } from './sports/live';
 import { gameTagger, registerSports } from './sports/serve';
@@ -418,6 +418,8 @@ async function resumablePick(req: any, userUUID: string, config: any, type: stri
 const LIVE_MANIFEST_TTL_SECONDS = 7 * 24 * 60 * 60;
 // How long the configuration page waits for Dispatcharr's groups before saying it couldn't read them.
 const LIVE_SOURCES_WAIT_MS = 10 * 1000;
+// How long a recordings list waits to place its channels in a held profile's groups.
+const RECORDING_REACH_WAIT_MS = 5 * 1000;
 // How long Dispatcharr's last lineup is kept for the next start: a restart or an image update then
 // has the channels and groups at once (a person held to groups picked keeps their Live TV).
 const DISPATCHARR_LINEUP_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -1014,6 +1016,22 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
     serverIdFor,
     itemList,
     emptyUserData: EMPTY_USER_DATA,
+    // Held to some groups, a profile sees and plays recordings of the channels in them alone: those
+    // its Live TV opens. A channel that can't be placed in time counts as outside them.
+    reachFor: async (req: any) => {
+      const live = await liveAllowed(req, liveTv);
+      if (!live || !narrowedTo(live.reach)) return null;
+      return async (channels) => {
+        const placements = await placementsFor(liveTvGate.addon, live.base, live.reach, channels, { waitMs: RECORDING_REACH_WAIT_MS });
+        const inReach = new Set<string>();
+        channels.forEach((channel, index) => {
+          const placement = placements[index];
+          if (placement && placement !== GONE) inReach.add(`${channel.type}|${channel.id}`);
+        });
+        return inReach;
+      };
+    },
+    playsNow: async (req: any) => !(await outsideViewingHours(req)),
   });
 
   // A request made for a recording that starts on its own: as the configuration and profile that set it.

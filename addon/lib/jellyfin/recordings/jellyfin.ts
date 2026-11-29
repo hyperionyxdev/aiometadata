@@ -64,7 +64,47 @@ export interface RecordingRouteDeps {
   serverIdFor(userUUID: string): string;
   itemList(items: any[], total: number, startIndex: number): any;
   emptyUserData: Record<string, unknown>;
+  /**
+   * Where this request's profile is held to some Live TV groups, a check on which of these channels
+   * are in them (each as `type|id`); null where it reaches every channel.
+   */
+  reachFor?(req: any): Promise<((channels: Array<Pick<ChannelRef, 'type' | 'id'>>) => Promise<Set<string>>) | null>;
+  /** Whether this request's profile may play now: false outside its viewing hours. */
+  playsNow?(req: any): Promise<boolean>;
 }
+
+/** Which channels the caller reaches: every one, or, where it's held to some groups, those in them. */
+interface Reach {
+  held: boolean;
+  has(channel: Pick<ChannelRef, 'type' | 'id'>): boolean;
+}
+type ReachCheck = (channels: Array<Pick<ChannelRef, 'type' | 'id'>>) => Promise<Set<string>>;
+
+const EVERY_CHANNEL: Reach = { held: false, has: () => true };
+const channelKeyOf = (channel: Pick<ChannelRef, 'type' | 'id'>): string => `${channel.type}|${channel.id}`;
+
+/** The reach of a check (none: every channel) over these channels, each looked up once. */
+async function reachWith(check: ReachCheck | null, channels: Array<Pick<ChannelRef, 'type' | 'id'> | undefined>): Promise<Reach> {
+  if (!check) return EVERY_CHANNEL;
+  const asked = new Map<string, Pick<ChannelRef, 'type' | 'id'>>();
+  for (const channel of channels) if (channel) asked.set(channelKeyOf(channel), { type: channel.type, id: channel.id });
+  const found = asked.size ? await check([...asked.values()]) : new Set<string>();
+  return { held: true, has: (channel) => found.has(channelKeyOf(channel)) };
+}
+
+const checkOf = async (deps: RecordingRouteDeps, req: any): Promise<ReachCheck | null> => (deps.reachFor ? deps.reachFor(req) : null);
+const reachOf = async (deps: RecordingRouteDeps, req: any, channels: Array<Pick<ChannelRef, 'type' | 'id'> | undefined>): Promise<Reach> =>
+  reachWith(await checkOf(deps, req), channels);
+
+/**
+ * A series rule the caller sees: any, unless it's held to some groups; then one on a channel in
+ * them, never one that records from any channel.
+ */
+const seesRule = (reach: Reach, rule: { anyChannel?: boolean; channel?: ChannelRef }): boolean =>
+  !reach.held || (!rule.anyChannel && !!rule.channel && reach.has(rule.channel));
+
+const outsideHours = async (deps: RecordingRouteDeps, req: any): Promise<boolean> => (deps.playsNow ? !(await deps.playsNow(req)) : false);
+const OUTSIDE_HOURS = "Outside this user's viewing hours";
 
 const userOf = (req: any): string => req.jellyfin?.userUUID ?? req.params?.userUUID;
 /** Who sets a recording: the configuration, and its profile where it's one of its others. */
@@ -453,8 +493,9 @@ interface Marks {
   series: SeriesEntry[];
 }
 
-async function marksOf(deps: RecordingRouteDeps, recorder: Recorder): Promise<Marks> {
-  const [entries, series] = await Promise.all([recorder.list(), recorder.series().catch(() => [] as SeriesEntry[])]);
+async function marksOf(deps: RecordingRouteDeps, recorder: Recorder, reach: Reach): Promise<Marks> {
+  const [entries, all] = await Promise.all([recorder.list(), recorder.series().catch(() => [] as SeriesEntry[])]);
+  const series = all.filter((rule) => seesRule(reach, rule));
   const timers = new Map<string, number>();
   for (const entry of entries) {
     if (entry.programme && (entry.state === 'scheduled' || entry.state === 'recording')) {
@@ -512,6 +553,24 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
     }
   };
 
+  /**
+   * A timer or recording the caller may see: none where there's no such one, or, for a profile held
+   * to some Live TV groups, where its channel isn't in them.
+   */
+  const recordingFor = async (req: any, recorder: Recorder, id: number): Promise<RecordingEntry | null> => {
+    const entry = await recorder.get(id);
+    if (!entry) return null;
+    return (await reachOf(deps, req, [entry.channel])).has(entry.channel) ? entry : null;
+  };
+
+  /** Whether the caller may read a recording's bytes: always, unless it's held to some groups and it's of a channel outside them. */
+  const mayOpen = async (req: any, recorder: Recorder, id: number): Promise<boolean> => {
+    const check = await checkOf(deps, req);
+    if (!check) return true;
+    const entry = await recorder.get(id);
+    return entry !== null && (await reachWith(check, [entry.channel])).has(entry.channel);
+  };
+
   // Programmes in any answer get their marks: a timer, a series.
   router.use(async (req: any, res: any, next: any) => {
     // The guide is also asked for with a POST (/LiveTv/Programs with its filters in the body).
@@ -527,7 +586,9 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
       deps.recorderFor(req)
         .then(async (recorder) => {
           if (!recorder) return;
-          const marks = await marksOf(deps, recorder);
+          // The guide's programmes are on channels the caller reaches; its series rules may not be.
+          const held = (await checkOf(deps, req)) !== null;
+          const marks = await marksOf(deps, recorder, held ? { held, has: () => true } : EVERY_CHANNEL);
           for (const item of programmes) mark(deps, item, marks);
         })
         .catch((error: any) => logger.debug(`Programmes went out without their recording marks: ${error?.message || error}`))
@@ -588,8 +649,11 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
     const seriesId = field(req, 'SeriesTimerId');
     const isActive = flag(field(req, 'IsActive'));
     const isScheduled = flag(field(req, 'IsScheduled'));
-    const entries = (await recorder.list()).filter((entry) => {
+    const all = await recorder.list();
+    const reach = await reachOf(deps, req, all.map((entry) => entry.channel));
+    const entries = all.filter((entry) => {
       if (entry.state !== 'scheduled' && entry.state !== 'recording') return false;
+      if (!reach.has(entry.channel)) return false;
       if (isActive !== undefined && (entry.state === 'recording') !== isActive) return false;
       if (isScheduled !== undefined && (entry.state === 'scheduled') !== isScheduled) return false;
       if (channelId && plain(deps.channelItemId(entry.channel)) !== plain(channelId)) return false;
@@ -627,7 +691,7 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
 
   router.get('/LiveTv/Timers/:timerId', withRecorder(async (req, res, recorder) => {
     const id = recordingNumberOf(req.params.timerId);
-    const entry = id ? await recorder.get(id) : null;
+    const entry = id ? await recordingFor(req, recorder, id) : null;
     if (!entry) throw new RecorderError('No such timer', 404);
     res.json(timerDto(deps, req, recorder, entry));
   }));
@@ -639,7 +703,7 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
 
   router.delete('/LiveTv/Timers/:timerId', withRecorder(async (req, res, recorder) => {
     const id = recordingNumberOf(req.params.timerId);
-    const entry = id ? await recorder.get(id) : null;
+    const entry = id ? await recordingFor(req, recorder, id) : null;
     if (!entry) throw new RecorderError('No such timer', 404);
     await giveUp(req, recorder, entry, 'cancel');
     res.status(204).end();
@@ -647,7 +711,10 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
 
   // Series by title first, then repeating schedules.
   router.get('/LiveTv/SeriesTimers', withRecorder(async (req, res, recorder) => {
-    const [rules, padding, slots] = await Promise.all([recorder.series(), recorder.padding(), slotsOf(recorder)]);
+    const [allRules, padding, allSlots] = await Promise.all([recorder.series(), recorder.padding(), slotsOf(recorder)]);
+    const reach = await reachOf(deps, req, [...allRules.map((rule) => rule.channel), ...allSlots.map((slot) => slot.channel)]);
+    const rules = allRules.filter((rule) => seesRule(reach, rule));
+    const slots = allSlots.filter((slot) => seesRule(reach, slot));
     const items = [...rules.map((rule) => seriesDto(deps, req, recorder, rule, padding)), ...slots.map((slot) => slotDto(deps, req, recorder, slot))];
     res.json({ Items: items, TotalRecordCount: items.length, StartIndex: 0 });
   }));
@@ -688,10 +755,13 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
     const found = programId ? await deps.programmeOf(req, String(programId)) : null;
     if (!found) throw new RecorderError('A series is set from one of its programmes in the guide', 400);
     if (!recorder.canRecord(found.channel)) throw new RecorderError("This channel can't be recorded here", 400);
+    // Held to some groups, a profile's series records on its programme's channel alone: any other
+    // channel might be outside them.
+    const held = (await checkOf(deps, req)) !== null;
     const rule = await recorder.addSeries({
       channel: found.channel,
       programme: found.programme,
-      anyChannel: flag(field(req, 'RecordAnyChannel')) === true,
+      anyChannel: !held && flag(field(req, 'RecordAnyChannel')) === true,
       newOnly: flag(field(req, 'RecordNewOnly')) === true,
       owner: ownerOf(req),
     });
@@ -704,13 +774,13 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
     const slotId = slotNumberOf(req.params.timerId);
     if (slotId) {
       const slot = recorder.slots ? (await recorder.slots()).find((s) => s.id === slotId) : undefined;
-      if (!slot) throw new RecorderError('No such series', 404);
+      if (!slot || !seesRule(await reachOf(deps, req, [slot.channel]), slot)) throw new RecorderError('No such series', 404);
       res.json(slotDto(deps, req, recorder, slot));
       return;
     }
     const id = seriesNumberOf(req.params.timerId);
     const rule = id ? (await recorder.series()).find((r) => r.id === id) : undefined;
-    if (!rule) throw new RecorderError('No such series', 404);
+    if (!rule || !seesRule(await reachOf(deps, req, [rule.channel]), rule)) throw new RecorderError('No such series', 404);
     res.json(seriesDto(deps, req, recorder, rule, await recorder.padding()));
   }));
 
@@ -724,6 +794,11 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
     const kind: OwnedKind = slotId ? 'slot' : 'series';
     const id = slotId ?? seriesNumberOf(req.params.timerId);
     if (!id || (kind === 'slot' && !recorder.removeSlot)) throw new RecorderError('No such series', 404);
+    const check = await checkOf(deps, req);
+    if (check) {
+      const found = kind === 'slot' ? (await slotsOf(recorder)).find((s) => s.id === id) : (await recorder.series()).find((r) => r.id === id);
+      if (!found || !seesRule(await reachWith(check, [found.channel]), found)) throw new RecorderError('No such series', 404);
+    }
     // As a recording is given up (`giveUp`): let go by one of several owners, else removed by its
     // owner alone or its household's main profile.
     const store = recordingOwners();
@@ -749,9 +824,11 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
     const inProgress = flag(field(req, 'IsInProgress'));
     const startIndex = Math.max(0, Number(field(req, 'StartIndex')) || 0);
     const limit = Number(field(req, 'Limit')) || 0;
-    // Newest first, as Jellyfin lists them; only those begun.
-    const entries = (await recorder.list())
-      .filter((entry) => entry.state !== 'scheduled')
+    // Newest first, as Jellyfin lists them; only those begun, on channels the caller reaches.
+    const all = await recorder.list();
+    const reach = await reachOf(deps, req, all.map((entry) => entry.channel));
+    const entries = all
+      .filter((entry) => entry.state !== 'scheduled' && reach.has(entry.channel))
       .filter((entry) => inProgress === undefined || (entry.state === 'recording') === inProgress)
       .filter((entry) => !channelId || plain(deps.channelItemId(entry.channel)) === plain(channelId))
       .filter((entry) => !seriesId || seriesTimerOf(entry) === plain(seriesId))
@@ -770,7 +847,7 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
   };
 
   router.get(['/LiveTv/Recordings/:recordingId', '/Items/:itemId', '/Users/:userId/Items/:itemId'], oneRecording(async (req, res, recorder, id) => {
-    const entry = await recorder.get(id);
+    const entry = await recordingFor(req, recorder, id);
     if (!entry) throw new RecorderError('No such recording', 404);
     res.json(recordingDto(deps, req, recorder, entry));
   }));
@@ -779,6 +856,7 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
   // player's Skip button and seek bar take them as they take an intro. Any other item goes on to
   // the server's own segments.
   router.get('/MediaSegments/:itemId', oneRecording(async (req, res, recorder, id) => {
+    if (!(await mayOpen(req, recorder, id))) throw new RecorderError('No such recording', 404);
     const wanted = String(field(req, 'includeSegmentTypes') ?? '').split(',').map((type) => type.trim()).filter(Boolean);
     const breaks = wanted.length && !wanted.includes('Commercial') ? [] : ((await recorder.adBreaks?.(id).catch(() => [])) ?? []);
     const itemId = timerIdOf(id);
@@ -793,15 +871,19 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
   }));
 
   router.delete(['/LiveTv/Recordings/:recordingId', '/Items/:itemId'], oneRecording(async (req, res, recorder, id) => {
-    const entry = await recorder.get(id);
+    const entry = await recordingFor(req, recorder, id);
     if (!entry) throw new RecorderError('No such recording', 404);
     await giveUp(req, recorder, entry, 'remove');
     res.status(204).end();
   }));
 
   const playback = oneRecording(async (req, res, recorder, id) => {
-    const entry = await recorder.get(id);
+    const entry = await recordingFor(req, recorder, id);
     if (!entry) throw new RecorderError('No such recording', 404);
+    if (await outsideHours(deps, req)) {
+      res.json({ MediaSources: [], PlaySessionId: `${timerIdOf(id)}${Date.now().toString(16)}`, ErrorCode: 'NotAllowed' });
+      return;
+    }
     const sources = entry.playable ? [mediaSourceOf(recorder, entry)] : [];
     res.json({ MediaSources: sources, PlaySessionId: `${timerIdOf(id)}${Date.now().toString(16)}`, ...(sources.length ? {} : { ErrorCode: 'NoCompatibleStream' }) });
   });
@@ -811,6 +893,8 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
   router.get(
     ['/Videos/:itemId/stream', '/Videos/:itemId/stream.:ext', '/Videos/:itemId/stream/:filename', '/Videos/:itemId/original', '/Videos/:itemId/original.:ext', '/Items/:itemId/Download'],
     oneRecording(async (req, res, recorder, id) => {
+      if (!(await mayOpen(req, recorder, id))) throw new RecorderError('No such recording', 404);
+      if (await outsideHours(deps, req)) throw new RecorderError(OUTSIDE_HOURS, 403);
       const answer = await recorder.open(id, { range: typeof req.headers.range === 'string' ? req.headers.range : undefined });
       if (!answer) throw new RecorderError('Nothing has been recorded yet', 404);
       if (answer.redirect !== undefined) {
@@ -824,6 +908,8 @@ export function registerRecordings(router: any, deps: RecordingRouteDeps): void 
 
   // A recording under way, as the playlist that plays it as it grows, and its parts.
   router.get('/LiveTv/Recordings/:recordingId/hls/:part', oneRecording(async (req, res, recorder, id) => {
+    if (!(await mayOpen(req, recorder, id))) throw new RecorderError('No such part of the recording', 404);
+    if (await outsideHours(deps, req)) throw new RecorderError(OUTSIDE_HOURS, 403);
     const answer = await recorder.open(id, { path: `hls/${req.params.part}` });
     if (!answer) throw new RecorderError('No such part of the recording', 404);
     if (answer.redirect !== undefined) {

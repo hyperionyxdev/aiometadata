@@ -114,8 +114,22 @@ A series rule looks two days ahead each hour.
 
 `JELLYFIN_RECORDINGS_USERS` lists who may, as `JELLYFIN_DISPATCHARR_USERS` does (configuration
 UUIDs, profiles' Jellyfin user ids, or `<configuration UUID>/<profile id>`). Empty, everyone with
-Live TV may. Everyone who may record sees every recording, and can play it. A user who may record
-has `EnableLiveTvManagement` in their policy, which clients read to offer it.
+Live TV may. Everyone who may record sees every recording, and can play it, within the limits of
+their own Live TV. A user who may record has `EnableLiveTvManagement` in their policy, which clients
+read to offer it.
+
+A profile held to its Live TV groups (one whose picked groups are its only ones, as a rated
+profile's are unless set otherwise) keeps to them here too, as its Live TV does:
+
+- Its lists of recordings, timers and series hold those of the channels in its groups alone; one of
+  another channel, or a series set to record from any channel, answers 404 to it, as if it weren't
+  there, to open, play, read the ads of or delete.
+- It records and sets series from its own guide only, and a series it sets records on its
+  programme's channel alone (`RecordAnyChannel` is taken as false).
+
+A profile's viewing hours hold for recordings as for everything else it plays: outside them a
+recording's `PlaybackInfo` has no versions (`ErrorCode: NotAllowed`) and its file and playlist
+answer 403, while its recordings are still listed.
 
 ## Whose recordings they are
 
