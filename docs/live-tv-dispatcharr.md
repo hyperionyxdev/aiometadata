@@ -124,7 +124,21 @@ the same ids is kept apart: the server holds each source's channels separately.
 Everything `live-tv` serves keeps its shape: the Live TV view and its genres, `/LiveTv/Channels`
 (groups, favourites, search, paging, the current programme), `/LiveTv/Programs` (GET and POST),
 `/LiveTv/Programs/Recommended`, PlaybackInfo with a version per stream, catch-up and favourites. A
-Dispatcharr that can't be reached answers 503, as an unreachable addon does.
+Dispatcharr that can't be reached, or answers slower than Live TV waits for a read (as it waits for
+an addon's), gives what is already held, or empty lists, rather than an error.
+
+- **Changes show within minutes.** Live TV keeps its own copy of the channel list (an hour) and the
+  guide (half an hour) over Dispatcharr's. While Live TV is in use, Dispatcharr's channels are looked
+  at every minute (read again only once `JELLYFIN_DISPATCHARR_CACHE_SECONDS` has passed): a channel
+  added, removed, renamed or renumbered, or a change to these settings in the dashboard, lets go of
+  Live TV's copies, and the Live TV view's source mark changes with the settings.
+- **A person's Live TV groups** (Configuration › People › a person › Live TV groups) list
+  Dispatcharr's groups where that person's Live TV comes from Dispatcharr; the server reads them for
+  the page. Groups picked from the stream addon don't hold a person on Dispatcharr. As upstream, a
+  person with a content rating gets no Live TV until groups are picked for them.
+- **A favourite Dispatcharr no longer lists** is left out, rather than shown without a name.
+- **Catch-up covers programmes that have ended.** One still on, on a catch-up channel, plays live
+  (and is sent as live), since the provider's timeshift is asked for a programme's whole length.
 
 What the guide adds, which the addon chain lost:
 

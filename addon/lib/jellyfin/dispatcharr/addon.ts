@@ -2,7 +2,7 @@
 // Copyright (C) 2026 cedya77 and AIOMetadata contributors, see NOTICE
 import { createHash } from 'crypto';
 import consola from 'consola';
-import type { AddonDeps, Manifest } from '../addonReader';
+import { inTime, type AddonDeps, type Manifest } from '../addonReader';
 import { forgetGuide } from '../livetv/guide';
 import { forgetBase } from '../livetv/lineup';
 import type { GuideProgramme } from './guide';
@@ -15,6 +15,11 @@ const logger = consola.withTag('JellyfinDispatcharr');
 /** The stream base Live TV is read from where the server reads Dispatcharr itself. */
 export const DIRECT_BASE = 'dispatcharr://live';
 const CATALOG_ID = 'dispatcharr';
+// How long the first ask after a start or a change waits for Dispatcharr's groups, as Live TV
+// waits for a stream addon's manifest never read before.
+const FIRST_READ_MS = 3000;
+// The longest the manifest waits for a lineup never read, before it gives its catalog without groups.
+const MANIFEST_WAIT_MS = 10 * 1000;
 // How often Dispatcharr's lineup is looked at while Live TV is in use: it's read again only once its
 // own copy is past JELLYFIN_DISPATCHARR_CACHE_SECONDS, so most looks cost nothing.
 const WATCH_MS = 60 * 1000;
@@ -146,8 +151,8 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
       if (!isDirectBase(base)) return addon.manifest(base);
       const direct = live();
       if (!direct) return null;
-      // Its groups come with the lineup; a lineup that can't be read yet still gives the catalog.
-      await direct.lineup().catch(() => undefined);
+      // Its groups come with the lineup; a lineup that can't be read in time still gives the catalog.
+      await inTime(direct.lineup().catch(() => undefined), MANIFEST_WAIT_MS);
       noticeChanges(direct);
       return manifestOf(direct);
     },
@@ -158,21 +163,34 @@ export function withDispatcharr(addon: AddonDeps, live: () => DispatcharrLive | 
     },
     async recall(base) {
       if (!isDirectBase(base)) return addon.recall(base);
-      // Read for later, so the groups are there by the next ask.
-      live()?.lineup().catch(() => undefined);
+      const direct = live();
+      if (!direct) return;
+      const reading = direct.lineup().catch(() => undefined);
+      // Never read (a start, or settings changed): a moment's wait, so the first Live TV view has
+      // the groups, as a stream addon's manifest recalled has them. Read since: kept fresh behind.
+      if (!direct.known()) await inTime(reading, FIRST_READ_MS);
     },
     async fetchJson(base, path, timeoutMs, until) {
       if (!isDirectBase(base)) return addon.fetchJson(base, path, timeoutMs, until);
       const direct = live();
       if (!direct) return null;
-      try {
-        const body = await answer(direct, path);
-        noticeChanges(direct);
-        return body;
-      } catch (error: any) {
-        logger.warn(`Dispatcharr could not answer for Live TV: ${error?.message || error}`);
-        return null;
-      }
+      // Within the time Live TV gives a read, as a stream addon's are: past it, none (Live TV then
+      // answers with what it has), while Dispatcharr's read carries on and is kept for the next ask.
+      const left = until !== undefined ? until - addon.now() : undefined;
+      const limit = [timeoutMs, left].filter((ms): ms is number => ms !== undefined && Number.isFinite(ms));
+      const reading = answer(direct, path).then(
+        (body) => {
+          noticeChanges(direct);
+          return body;
+        },
+        (error: any) => {
+          logger.warn(`Dispatcharr could not answer for Live TV: ${error?.message || error}`);
+          return null;
+        }
+      );
+      if (!limit.length) return reading;
+      const ms = Math.min(...limit);
+      return ms > 0 ? ((await inTime(reading, ms)) ?? null) : null;
     },
     paused(base) {
       return isDirectBase(base) ? false : (addon.paused?.(base) ?? false);
