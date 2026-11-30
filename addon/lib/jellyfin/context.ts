@@ -129,7 +129,9 @@ export function extractToken(req: any): string | undefined {
 // clients have favourites alone, so the watchlist is what they are shown as favourites.
 const OWN_WATCHLIST_CLIENT = /^pelagica\b/i;
 
-const EXTENSION_CLIENT = /^(aiostreams|pelagica)\b/i;
+// Clients that read the server's extensions on items: a collection's catalogues and layout, an
+// episode's filler and recap marks, unaired episodes, and catalogues listed only by genre.
+const EXTENSION_CLIENT = /^(aiostreams|pelagica|hyperion)\b/i;
 
 export function runWithClient<T>(req: any, fn: () => T): T {
   const { client } = clientInfo(req);
