@@ -169,6 +169,16 @@ export const CUSTOM_SETTINGS: SettingDefinition[] = [
     default: '',
   },
   {
+    key: 'JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND',
+    envVar: 'JELLYFIN_RECORDINGS_DISPATCHARR_LIST_FOUND',
+    label: "Custom · List Dispatcharr's Unlisted Recordings",
+    description:
+      "With Dispatcharr's recordings folder set: also list the files in it that Dispatcharr no longer lists (a recording whose channel was deleted), by their names. Off: only what Dispatcharr lists. The folder holds every recording Dispatcharr made, those this server's Dispatcharr login may not see included.",
+    category: RECORDING,
+    type: 'boolean',
+    default: false,
+  },
+  {
     key: 'JELLYFIN_RECORDINGS_DIR',
     envVar: 'JELLYFIN_RECORDINGS_DIR',
     label: 'Custom · Recordings Folder',
