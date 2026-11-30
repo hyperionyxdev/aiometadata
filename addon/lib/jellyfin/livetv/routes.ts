@@ -4,7 +4,7 @@ import { normaliseJellyfinId } from '../idsCodec';
 import { narrowedTo } from './catalogs';
 import { liveTvReady, type GateDeps, type LiveTv } from './gate';
 import { airingAt, caughtUp, filterProgrammes, guideRange, programmesFor, programmeTarget, type GuideItem } from './guide';
-import { channelItem, channelParts, programItem, type ChannelParts, type ItemDeps } from './items';
+import { channelItem, channelParts, groupHomes, programItem, type ChannelParts, type ItemDeps } from './items';
 import { GONE, guideChannels, listChannels, listGroup, placementFor, placementsFor, unlisted, type ListedChannel } from './lineup';
 import { unnamedChannels } from './limits';
 import type { Programme } from './programmes';
@@ -89,12 +89,14 @@ export async function channelItems(
       deps.games?.(),
     ])
     : [new Map<string, Programme[]>(), undefined];
+  const groups = { homes: groupHomes(live.reach), only: narrowedTo(live.reach) !== undefined };
   return channels.map((channel) => {
     const programme = airingAt(airing.get(channelKeyOf(channel.meta)), now);
     return channelItem(deps, serverId, channel, {
       airing: programme,
       favourite: favourites.has(channelKeyOf(channel.meta)),
       game: programme && tag ? tag(channel, programme) : undefined,
+      groups,
     });
   });
 }

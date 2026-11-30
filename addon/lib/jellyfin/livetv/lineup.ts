@@ -16,7 +16,7 @@ const MAX_LINEUPS = 20000;
 const addonBytes = (): number => lineupBytes() / 4;
 const MAX_ASSEMBLED = 500000;
 const MAX_PLACEMENTS = 20000;
-const MAX_LIST = 50000;
+const MAX_LIST = 250000;
 const MAX_FAILURES = 20000;
 const SLOW_MS = 4000;
 const IDLE_MS = 2 * 60 * 60 * 1000;
@@ -28,6 +28,7 @@ const DETAILS_FIRST = 4;
 // What one request reads of the details of many channels.
 const MAX_DETAIL_READS = 100;
 const DETAILS_MS = 10 * 1000;
+const NUMBERS_WAIT_MS = 2000;
 const PARALLEL_PAGES = 4;
 const LOOKUP_MS = 10 * 1000;
 const SMALL_PAGES = 3;
@@ -56,7 +57,13 @@ export interface ChannelMeta {
   catchupCarriesLogin?: boolean;
   /** The groups the addon says it is in. */
   groups?: string[];
+  /** Where those that are only the names of its genre links begin. */
+  linkedFrom?: number;
 }
+
+/** The groups its genres name, which are the addon's own: its genre links may name others. */
+export const ownGroups = (meta: Pick<ChannelMeta, 'groups' | 'linkedFrom'>): string[] =>
+  meta.linkedFrom === undefined ? meta.groups ?? [] : (meta.groups ?? []).slice(0, meta.linkedFrom);
 
 export interface Placement {
   meta: ChannelMeta;
@@ -257,9 +264,24 @@ export function channelMetaOf(entry: any, catalog: Pick<LiveCatalog, 'type'>): C
   if (Number.isFinite(catchup) && catchup > 0) meta.catchupDays = catchup;
   if (meta.catchupDays && entry.behaviorHints?.catchupEndedOnly === true) meta.catchupEndedOnly = true;
   if (meta.catchupDays && entry.behaviorHints?.catchupCarriesLogin === true) meta.catchupCarriesLogin = true;
-  const groups = (Array.isArray(entry.genres) ? entry.genres : []).filter((g: unknown): g is string => groupNameOf(g) !== undefined);
-  if (groups.length) meta.groups = groups.slice(0, MAX_GROUPS_KEPT).map(groupName);
+  // Its genres and its genre links both, as Stremio has the links take the place of genres.
+  const isName = (g: unknown): g is string => groupNameOf(g) !== undefined;
+  const named = [...new Set((Array.isArray(entry.genres) ? entry.genres : []).filter(isName))];
+  const groups = [...new Set([...named, ...genreLinks(entry).filter(isName)])];
+  if (groups.length) {
+    meta.groups = groups.slice(0, MAX_GROUPS_KEPT).map(groupName);
+    if (named.length < meta.groups.length) meta.linkedFrom = named.length;
+  }
   return meta;
+}
+
+function genreLinks(entry: any): unknown[] {
+  if (!Array.isArray(entry.links)) return [];
+  return entry.links
+    .filter((link: any) => typeof link?.category === 'string' && link.category.toLowerCase() === 'genres')
+    .map((link: any) => link.name)
+    // Names of digits alone are dropped, as AIOStreams drops them from genre links.
+    .filter((name: unknown) => typeof name === 'string' && !/^\d+$/.test(name));
 }
 
 /** About what a channel takes in memory, also as a part of lists. */
@@ -312,7 +334,9 @@ function addPage(catalog: LiveCatalog, lineup: Lineup, page: any[]): void {
   }
   lineup.tail = lineup.next;
   lineup.next += page.length;
-  if (!catalog.skip || added === 0 || endsList(catalog, page) || lineup.pages >= maxPages() || lineup.channels.length >= MAX_LIST || lineup.bytes >= addonBytes()) lineup.done = true;
+  // Other addons' paging is not known to end, so their lists keep a length.
+  const capped = !isAioStreams(catalog) && lineup.pages >= maxPages();
+  if (!catalog.skip || added === 0 || endsList(catalog, page) || capped || lineup.channels.length >= MAX_LIST || lineup.bytes >= addonBytes()) lineup.done = true;
 }
 
 async function readInto(addon: LineupAddon, base: string, catalog: LiveCatalog, lineup: Lineup, { ahead = 1, until }: { ahead?: number; until?: number } = {}): Promise<boolean> {
@@ -358,7 +382,8 @@ async function refresh(state: State, addon: LineupAddon, base: string, catalog: 
   }
   if (old.fresh && state.now() - old.fresh.readAt > lineupTtlMs()) old.fresh = undefined;
   const fresh = (old.fresh ??= emptyLineup(state, base));
-  const limit = old.done ? maxPages() : Math.max(1, old.pages);
+  // As far as the list it replaces, so that no one reading it finds it shorter.
+  const limit = Math.max(1, old.pages);
   while (!fresh.done && fresh.pages < limit) {
     if (!(await readInto(addon, base, catalog, fresh))) return failed();
     if (!fresh.channels.length && old.channels.length) {
@@ -456,16 +481,18 @@ interface WalkOptions {
   /** How many channels are asked for, to read that far ahead. */
   want?: number;
   waitMs?: number;
+  /** Pages it may read, for a walk that may not be satisfied. */
+  budget?: number;
 }
 
 /** How many pages of a list that has proven long can be read at once. */
 function pagesAhead(catalog: LiveCatalog, lineup: Lineup, missing: number): number {
   if (!isAioStreams(catalog) || catalog.genre !== undefined || !catalog.skip) return 1;
   if (lineup.pages < PARALLEL_PAGES || lineup.next !== lineup.pages * AIOSTREAMS_PAGE) return 1;
-  return Math.max(1, Math.min(PARALLEL_PAGES, Math.ceil(missing / AIOSTREAMS_PAGE), maxPages() - lineup.pages));
+  return Math.max(1, Math.min(PARALLEL_PAGES, Math.ceil(missing / AIOSTREAMS_PAGE)));
 }
 
-async function readOn(state: State, addon: LineupAddon, base: string, catalogs: LiveCatalog[], list: Assembly, want: number, until: number): Promise<Outcome> {
+async function readOn(state: State, addon: LineupAddon, base: string, catalogs: LiveCatalog[], list: Assembly, want: number, until: number): Promise<{ outcome: Outcome; pages: number }> {
   const blocked = (lineup: Lineup) => lineup.failedAt !== undefined && state.now() - lineup.failedAt < FAILURE_MS;
   const due: Array<{ catalog: LiveCatalog; key: string; lineup: Lineup }> = [];
   let missing = want - list.entries.length;
@@ -485,13 +512,17 @@ async function readOn(state: State, addon: LineupAddon, base: string, catalogs: 
       lineup = emptyLineup(state, base);
       hold(state, key, lineup);
     }
-    if (blocked(lineup)) return 'blocked';
+    if (blocked(lineup)) return { outcome: 'blocked', pages: 0 };
     due.push({ catalog, key, lineup });
   }
+  let pages = 0;
   const outcomes = await Promise.all(due.map(async ({ catalog, key, lineup }): Promise<Outcome> => {
+    const before = lineup.pages;
     lineup.reading ??= readInto(addon, base, catalog, lineup, { ahead: pagesAhead(catalog, lineup, missing), until })
       .finally(() => { lineup.reading = undefined; });
-    if (!(await lineup.reading)) {
+    const read = await lineup.reading;
+    pages += lineup.pages - before;
+    if (!read) {
       if (!addon.paused?.(base)) lineup.failedAt = state.now();
       return 'failed';
     }
@@ -499,7 +530,7 @@ async function readOn(state: State, addon: LineupAddon, base: string, catalogs: 
     remeasure(state, key, lineup);
     return 'read';
   }));
-  return outcomes[0] ?? 'done';
+  return { outcome: outcomes[0] ?? 'done', pages };
 }
 
 async function walk(
@@ -507,11 +538,12 @@ async function walk(
   base: string,
   catalogs: LiveCatalog[],
   satisfied: (list: Assembly) => boolean,
-  { want = 0, waitMs = listWaitMs() }: WalkOptions = {}
+  { want = 0, waitMs = listWaitMs(), budget = maxPages() * catalogs.length }: WalkOptions = {}
 ): Promise<Assembly> {
   const state = stateFor(addon);
   const until = addon.now() + waitMs;
   let last: Assembly | undefined;
+  let pages = 0;
   for (let reads = 0; ; reads++) {
     const list = assemble(state, base, catalogs);
     // A lineup that gave way to later ones of the same walk would be read again without end.
@@ -519,8 +551,10 @@ async function walk(
     if (last && gone && !isEmpty(gone)) return last;
     last = list;
     if (!reads) refreshDue(state, addon, base, catalogs, list.lineups);
-    if (satisfied(list) || list.finished || list.blocked || reads > maxPages() * catalogs.length || addon.now() >= until) return list;
-    if ((await readOn(state, addon, base, catalogs, list, want, until)) !== 'read') return assemble(state, base, catalogs);
+    if (satisfied(list) || list.finished || list.blocked || pages >= budget || reads > budget || addon.now() >= until) return list;
+    const read = await readOn(state, addon, base, catalogs, list, want, until);
+    pages += read.pages;
+    if (read.outcome !== 'read') return assemble(state, base, catalogs);
   }
 }
 
@@ -531,11 +565,16 @@ export async function listChannels(
   { startIndex, limit }: { startIndex: number; limit: number }
 ): Promise<{ channels: ListedChannel[]; total: number }> {
   const end = startIndex + limit;
-  const list = await walk(addon, base, catalogs, (l) => l.entries.length >= end, { want: end });
+  // Read on as far as asked, also past a list given way or refreshed, as only the wait limits it.
+  const list = await walk(addon, base, catalogs, (l) => l.entries.length >= end, { want: end, budget: Infinity });
   const page = list.entries.slice(startIndex, end);
   for (const entry of page) rememberListed(addon, base, entry, entry.number);
-  return { channels: page.map(({ meta, number }) => ({ meta, number })), total: list.finished ? list.entries.length : list.entries.length + 1 };
+  return { channels: page.map(({ meta, number }) => ({ meta, number })), total: totalOf(list, end) };
 }
+
+/** An unfinished list counts past the page asked for, so that a client asks for the next. */
+// Only how many came and whether the lineup ended: the fork's group reads (groupEntries) give just those.
+const totalOf = (list: Pick<Assembly, 'entries' | 'finished'>, end: number): number => (list.finished ? list.entries.length : Math.max(list.entries.length, end) + 1);
 
 /** Keeps where a group's channel is, for what opens it without the group. */
 function rememberListed(addon: LineupAddon, base: string, entry: Placement, number: string | undefined): void {
@@ -574,12 +613,12 @@ async function groupEntries(
   end: number
 ): Promise<{ entries: Placement[]; finished: boolean }> {
   if (!genre.includes('/')) {
-    const list = await walk(addon, base, groupCatalogs(catalogs, genre), (l) => l.entries.length >= end, { want: end });
+    const list = await walk(addon, base, groupCatalogs(catalogs, genre), (l) => l.entries.length >= end, { want: end, budget: Infinity });
     return { entries: list.entries, finished: list.finished };
   }
   if (!refusesSlashes(addon, base)) {
     const inGroup = (entry: Placement) => !entry.meta.groups?.length || entry.meta.groups.includes(genre);
-    const list = await walk(addon, base, groupCatalogs(catalogs, genre), (l) => l.entries.filter(inGroup).length >= end, { want: end });
+    const list = await walk(addon, base, groupCatalogs(catalogs, genre), (l) => l.entries.filter(inGroup).length >= end, { want: end, budget: Infinity });
     const entries = list.entries.filter(inGroup);
     if (entries.length || !(list.finished || list.blocked)) return { entries, finished: list.finished };
     slashRefused.set(base, addon.now());
@@ -587,7 +626,7 @@ async function groupEntries(
   // The whole lineup of the catalogs holding the group, kept to the channels that say they're in it.
   const holding = catalogs.filter((c) => c.groups.includes(genre));
   const inGroup = (entry: Placement) => entry.meta.groups?.includes(genre) === true;
-  const list = await walk(addon, base, holding, (l) => l.entries.filter(inGroup).length >= end, { want: end });
+  const list = await walk(addon, base, holding, (l) => l.entries.filter(inGroup).length >= end, { want: end, budget: Infinity });
   return { entries: list.entries.filter(inGroup), finished: list.finished };
 }
 
@@ -608,7 +647,7 @@ export async function listGroup(
     if (!listed) rememberListed(addon, base, entry, number);
     return { meta: entry.meta, number };
   });
-  return { channels, total: list.finished ? list.entries.length : list.entries.length + 1 };
+  return { channels, total: totalOf(list, end) };
 }
 
 /** The first channels, read as far as `enough` asks when it is given. */
@@ -636,15 +675,26 @@ export function rememberFound(addon: LineupAddon, base: string, meta: ChannelMet
   stateFor(addon).placements.set(placementKey(base, meta.type, meta.id), { meta, catalog, number: meta.channelNumber });
 }
 
-/** The first channels, in the full list's order, whose catalog has a guide. */
+/** The first channels of the catalogs that have a guide, with the numbers of the full list. */
 export async function guideChannels(addon: LineupAddon, base: string, catalogs: LiveCatalog[], limit: number): Promise<ListedChannel[]> {
-  const last = catalogs.map((c) => c.guide).lastIndexOf(true);
-  if (last < 0) return [];
-  const guided = (list: Assembly) => list.entries.filter((p) => p.catalog?.guide);
-  const list = await walk(addon, base, catalogs, (l) => l.lineups[last]?.done === true || guided(l).length >= limit, { want: limit });
-  const page = guided(list).slice(0, limit);
-  for (const entry of page) rememberListed(addon, base, entry, entry.number);
-  return page.map(({ meta, number }) => ({ meta, number }));
+  const guides = catalogs.filter((c) => c.guide);
+  if (!guides.length) return [];
+  // Only their own lists, as a long one without a guide ahead of them would be read first.
+  const list = await walk(addon, base, guides, (l) => l.entries.length >= limit, { want: limit });
+  const page = list.entries.slice(0, limit);
+  const state = stateFor(addon);
+  let whole = guides.length === catalogs.length ? list.byKey : assemble(state, base, catalogs).byKey;
+  if (page.some((entry) => !whole.has(channelKey(entry.meta)))) {
+    // Their numbers are their places in the full list, read on in the background as far as them.
+    const numbering = walk(addon, base, catalogs, (l) => page.every((entry) => l.byKey.has(channelKey(entry.meta)))).catch(() => undefined);
+    await inTime(numbering, NUMBERS_WAIT_MS);
+    whole = assemble(state, base, catalogs).byKey;
+  }
+  return page.map((entry) => {
+    const number = whole.get(channelKey(entry.meta))?.number ?? entry.meta.channelNumber;
+    rememberListed(addon, base, entry, number);
+    return { meta: entry.meta, number };
+  });
 }
 
 type ChannelRef = Pick<ChannelMeta, 'type' | 'id'>;
@@ -655,7 +705,7 @@ function admitter(state: State, base: string, catalogs: LiveCatalog[]): (meta: C
   if (!names) return () => true;
   const lineups = catalogs.map((c) => state.lineups.peek(lineupKey(base, c), { allowStale: true }));
   return (meta, from) => {
-    if ((meta.groups ?? []).some((g) => names.has(g)) || (from?.genre !== undefined && names.has(from.genre))) return true;
+    if (ownGroups(meta).some((g) => names.has(g)) || (from?.genre !== undefined && names.has(from.genre))) return true;
     const key = channelKey(meta);
     return lineups.some((l) => l?.keys.has(key));
   };
@@ -772,15 +822,26 @@ export async function placementsFor(
 
   const lists = catalogs.filter((c) => !c.ids && (!guideOnly || c.guide));
   const toFind = left.filter((c) => (guideOnly ? !found(c)?.catalog && !state.schedules.has(keyOf(c)) : !found(c)));
-  let walked: Assembly | undefined;
+  const walked = new Map<string, Placement>();
   if (lists.length && toFind.length) {
     // It ends between pages when the wait is over: others share the reads, which keep their own time.
     const over = () => until !== undefined && state.now() >= until;
-    walked = (await inWait(walk(addon, base, lists, (w) => over() || toFind.every((c) => w.byKey.has(channelKey(c)))))) ?? assemble(state, base, lists);
+    // Each list on its own, as far as this: one read to its end would leave the next unread.
+    const scanned = (w: Assembly) => (w.lineups[0]?.pages ?? 0) >= maxPages();
+    for (const catalog of lists) {
+      const wanted = toFind.filter((c) => !walked.has(channelKey(c)));
+      if (!wanted.length || over()) break;
+      const w = (await inWait(walk(addon, base, [catalog], (a) => over() || scanned(a) || wanted.every((c) => a.byKey.has(channelKey(c)))))) ?? assemble(state, base, [catalog]);
+      for (const c of wanted) {
+        const placement = w.byKey.get(channelKey(c));
+        // Its place in one list is its place in all of them only in the first.
+        if (placement) walked.set(channelKey(c), catalog === catalogs[0] ? placement : { ...placement, number: placement.meta.channelNumber });
+      }
+    }
   }
   if (!guideOnly && !first) {
     const detailsUntil = state.now() + DETAILS_MS;
-    const missing = left.filter((c) => !walked?.byKey.has(channelKey(c)) && readable(c) && !state.failures.has(keyOf(c)));
+    const missing = left.filter((c) => !walked.has(channelKey(c)) && readable(c) && !state.failures.has(keyOf(c)));
     const tasks = missing.slice(0, MAX_DETAIL_READS).map((c) => async () => {
       if (state.now() < detailsUntil && !addon.paused?.(base)) await readMeta(state, addon, base, c);
     });
@@ -792,9 +853,8 @@ export async function placementsFor(
   return channels.map((c) => {
     const inWhole = listed.get(channelKey(c));
     if (inWhole) return inWhole;
-    const inLists = walked?.byKey.get(channelKey(c));
-    // Its place in some of the lists is not its place in all of them.
-    if (inLists) return lists.length === catalogs.length ? inLists : { ...inLists, number: inLists.meta.channelNumber };
+    const inLists = walked.get(channelKey(c));
+    if (inLists) return inLists;
     const placement = held(c);
     return placement && placement !== GONE && !admits(placement.meta, placement.catalog) ? GONE : placement ?? null;
   });

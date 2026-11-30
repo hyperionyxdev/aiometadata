@@ -3,7 +3,7 @@
 import type { Descriptor, ProgramRef } from '../idsCodec';
 import type { LiveCatalog } from './catalogs';
 import { flagsOf, type Programme } from './guide';
-import type { ListedChannel } from './lineup';
+import { ownGroups, type ListedChannel } from './lineup';
 
 const TICKS_PER_MS = 10000;
 const MAX_CAST = 20;
@@ -34,10 +34,22 @@ export function liveTvView(deps: ItemDeps, serverId: string, { guide = false, gr
   return { ...view, aiostreams: { guide, groups, ...(source ? { source } : {}) } };
 }
 
-export function groupItem(deps: ItemDeps, serverId: string, catalog: Pick<LiveCatalog, 'type' | 'id'>, name: string): any {
+type CatalogRef = Pick<LiveCatalog, 'type' | 'id'>;
+
+/** Each group, by the first of these catalogs to offer it. */
+export function groupHomes<C extends CatalogRef & { groups: string[] }>(catalogs: C[]): Map<string, C> {
+  const homes = new Map<string, C>();
+  for (const catalog of catalogs) for (const name of catalog.groups) if (!homes.has(name)) homes.set(name, catalog);
+  return homes;
+}
+
+const groupIdOf = (deps: Pick<ItemDeps, 'encodeId'>, catalog: CatalogRef, name: string): string =>
+  deps.encodeId({ k: 'genre', t: catalog.type, c: catalog.id, g: name });
+
+export function groupItem(deps: ItemDeps, serverId: string, catalog: CatalogRef, name: string): any {
   return {
     Name: name,
-    Id: deps.encodeId({ k: 'genre', t: catalog.type, c: catalog.id, g: name }),
+    Id: groupIdOf(deps, catalog, name),
     ServerId: serverId,
     Type: 'Genre',
     IsFolder: false,
@@ -74,7 +86,7 @@ export function channelItem(
   deps: ItemDeps,
   serverId: string,
   channel: ListedChannel,
-  { airing, favourite, game }: { airing?: Programme; favourite: boolean; game?: any }
+  { airing, favourite, game, groups }: { airing?: Programme; favourite: boolean; game?: any; groups?: { homes: Map<string, CatalogRef>; only: boolean } }
 ): any {
   const parts = channelParts(deps, serverId, channel);
   const { id, imageTag } = parts;
@@ -96,7 +108,16 @@ export function channelItem(
     item.ChannelNumber = channel.number;
     item.Number = channel.number;
   }
-  if (channel.meta.groups?.length) item.Genres = channel.meta.groups;
+  // Clients other than the AIOStreams app group channels by these.
+  const named = (channel.meta.groups ?? []).filter((g) => !groups?.only || groups.homes.has(g));
+  if (named.length) item.Genres = named;
+  // Only groups /Genres offers that its genres name, as no other can be listed or is known to hold it.
+  const own = new Set(ownGroups(channel.meta));
+  const offered = groups ? named.filter((g) => own.has(g)).flatMap((g) => {
+    const home = groups.homes.get(g);
+    return home ? [{ Name: g, Id: groupIdOf(deps, home, g) }] : [];
+  }) : [];
+  if (offered.length) item.GenreItems = offered;
   if (airing) item.CurrentProgram = programItem(deps, serverId, channel, airing, { parts, game });
   return item;
 }
