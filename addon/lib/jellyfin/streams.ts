@@ -6,6 +6,7 @@ import { LRUCache } from 'lru-cache';
 import { envInt } from '../../utils/envNumber';
 import redis from '../redisClient';
 import { streamSubtitleTracks, type FileHints, type SubtitleTrack } from './subtitles';
+import { versionDetails } from './versionDetails';
 const buildInfo: any = require('../buildInfo');
 const guard: typeof import('../../utils/outboundGuard') = require('../../utils/outboundGuard');
 
@@ -40,38 +41,8 @@ export interface PlayableStream {
   details: Record<string, unknown>;
 }
 
-const text = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.trim() && !/^unknown$/i.test(value.trim()) ? value.trim() : undefined;
-const texts = (value: unknown): string[] | undefined => {
-  const list = Array.isArray(value) ? value.map(text).filter((v): v is string => !!v) : [];
-  return list.length ? list : undefined;
-};
-
-/**
- * The version as the addon parsed it, in the fields a client's version picker reads off each
- * version's `aiostreams` object: its resolution, quality, encode, picture and sound tags, size,
- * release group, debrid service and whether that service has it ready. Absent fields stay absent.
- */
-export function versionDetails(stream: any): Record<string, unknown> {
-  const data = stream?.streamData && typeof stream.streamData === 'object' ? stream.streamData : {};
-  const parsed = data.parsedFile && typeof data.parsedFile === 'object' ? data.parsedFile : {};
-  const size = Number(data.size ?? stream?.behaviorHints?.videoSize);
-  const service = typeof data.service === 'string' ? data.service : data.service?.id;
-  const entries: Record<string, unknown> = {
-    addon: text(typeof data.addon === 'string' ? data.addon : data.addon?.name),
-    service: text(service),
-    cached: typeof data.service?.cached === 'boolean' ? data.service.cached : undefined,
-    resolution: text(parsed.resolution),
-    quality: text(parsed.quality),
-    encode: text(parsed.encode),
-    visualTags: texts(parsed.visualTags),
-    audioTags: texts(parsed.audioTags),
-    releaseGroup: text(parsed.releaseGroup),
-    size: Number.isFinite(size) && size > 0 ? size : undefined,
-    filename: text(data.filename ?? stream?.behaviorHints?.filename),
-  };
-  return Object.fromEntries(Object.entries(entries).filter(([, v]) => v !== undefined));
-}
+// The version's details for a client's picker: see versionDetails.ts.
+export { versionDetails };
 
 // The stream addon adds what it parsed from a release only for a user agent it knows.
 export function streamUserAgent(client?: Pick<StreamClient, 'client' | 'version' | 'userAgent'>): string {
