@@ -38,3 +38,17 @@ test('a library version says so, and what is missing stays out', () => {
     assert.equal(key in details, false, key);
   }
 });
+
+test('an age given in hours since upload is passed along as hours', () => {
+  const details = versionDetails({ streamData: { age: 1968, duration: 5820000 } });
+  assert.equal(details.ageHours, 1968);
+  assert.equal('age' in details, false);
+  assert.equal(details.durationMs, 5820000);
+});
+
+test('with no bitrate from the addon, it is the size over the length', () => {
+  const details = versionDetails({ streamData: { size: 4020000000, duration: 5820000 } });
+  assert.equal(details.bitrate, Math.round((4020000000 * 8) / 5820));
+  assert.equal(versionDetails({ streamData: { size: 4020000000, duration: 5820000, bitrate: 9000000 } }).bitrate, 9000000);
+  assert.equal('bitrate' in versionDetails({ streamData: { size: 4020000000 } }), false);
+});

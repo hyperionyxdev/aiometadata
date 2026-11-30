@@ -18,7 +18,8 @@ const positive = (value: unknown): number | undefined => {
  * version's `aiostreams` object: its resolution, quality, encode, picture and sound tags, size,
  * release group, debrid service and whether that service has it ready; its languages, audio
  * channels and editions; how it is served (`streamType`: usenet, debrid, http…, and `library`),
- * the indexer it came from, its age, length (`durationMs`) and bitrate (bits a second). Absent
+ * the indexer it came from, its age (`ageHours`, or as the addon words it), length (`durationMs`)
+ * and bitrate (bits a second), where the addon gives one. Absent
  * fields stay absent.
  */
 export function versionDetails(stream: any): Record<string, unknown> {
@@ -46,8 +47,11 @@ export function versionDetails(stream: any): Record<string, unknown> {
     library: data.library === true ? true : undefined,
     indexer: text(data.indexer),
     age: typeof data.age === 'string' ? text(data.age) : undefined,
+    // The stream addon gives its age as hours since upload.
+    ageHours: typeof data.age === 'number' && Number.isFinite(data.age) && data.age >= 0 ? data.age : undefined,
     durationMs: positive(data.duration),
-    bitrate: positive(data.bitrate),
+    // The addon's own bitrate, else the file's size over its length (bits a second).
+    bitrate: positive(data.bitrate) ?? (positive(size) && positive(data.duration) ? Math.round((size * 8) / (Number(data.duration) / 1000)) : undefined),
   };
   return Object.fromEntries(Object.entries(entries).filter(([, v]) => v !== undefined));
 }
